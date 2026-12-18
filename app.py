@@ -88,7 +88,7 @@ html, body, [class*="css"] {
   display: flex;
   align-items: stretch;
   overflow: hidden;
-  min-height: 82px;
+  min-height: 165px;
   box-shadow: 0 2px 6px rgba(16, 185, 129, 0.08);
 }
 .accent-kpi-icon {
@@ -102,20 +102,24 @@ html, body, [class*="css"] {
   flex-shrink: 0;
 }
 .accent-kpi.cyan .accent-kpi-icon { background: linear-gradient(180deg, #06b6d4 0%, #0284c7 100%); }
-.accent-kpi-body { padding: 8px 12px; display: flex; flex-direction: column; justify-content: center; }
-.accent-kpi-lbl { font-size: 0.66rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
-.accent-kpi-val { font-size: 1.38rem; font-weight: 800; line-height: 1.15; color: #22c55e; }
+.accent-kpi-body { padding: 12px 14px; display: flex; flex-direction: column; justify-content: center; }
+.accent-kpi-lbl { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.accent-kpi-val { font-size: 1.48rem; font-weight: 800; line-height: 1.15; color: #22c55e; }
 .accent-kpi.cyan .accent-kpi-val { color: #0284c7; }
-.accent-kpi-sub { font-size: 0.7rem; color: var(--muted); margin-top: 2px; }
+.accent-kpi-sub { font-size: 0.74rem; color: var(--muted); margin-top: 4px; }
 
-/* Gauge cards: style the Plotly container directly (no unclosed wrapper div) */
+/* Gauge cards: prevent vertical clipping of arcs and numbers */
 div[data-testid="stPlotlyChart"]:has(.js-plotly-plot .indicatorlayer) {
   background: var(--card-bg);
   border: 1.5px solid var(--card-border);
   border-radius: 12px;
-  padding: 6px 8px 4px;
+  padding: 6px 8px 6px;
   box-shadow: 0 2px 6px rgba(16, 185, 129, 0.08);
-  overflow: hidden;
+  min-height: 165px;
+}
+div[data-testid="stPlotlyChart"]:has(.js-plotly-plot .indicatorlayer) > div,
+div[data-testid="stPlotlyChart"]:has(.js-plotly-plot .indicatorlayer) iframe {
+  min-height: 155px !important;
 }
 
 .viz-card {
@@ -262,22 +266,26 @@ def gauge_kpi(col, title: str, value: float, max_val: float, color: str, suffix:
             number={
                 "suffix": suffix,
                 "valueformat": ".1f" if suffix == "%" else ".2f",
-                "font": {"size": 20, "weight": 700, "color": "#334155"},
+                "font": {"size": 18, "weight": 700, "color": "#334155"},
             },
-            title={"text": f"<b>{title}</b>", "font": {"size": 11, "color": "#475569"}},
-            domain={"x": [0.06, 0.94], "y": [0.0, 0.82]},
+            title={
+                "text": f"<b>{title}</b>",
+                "font": {"size": 10.5, "color": "#475569"},
+            },
+            domain={"x": [0.08, 0.92], "y": [0.08, 0.78]},
             gauge={
                 "shape": "angular",
                 "axis": {"range": [0, safe_max], "visible": False},
-                "bar": {"color": color, "thickness": 0.34},
+                "bar": {"color": color, "thickness": 0.32},
                 "bgcolor": "#e5e7eb",
                 "borderwidth": 0,
             },
         )
     )
     fig.update_layout(
-        height=118,
-        margin=dict(l=8, r=8, t=26, b=4),
+        height=155,
+        autosize=True,
+        margin=dict(l=6, r=6, t=28, b=8),
         paper_bgcolor="#ffffff",
         plot_bgcolor="#ffffff",
     )

@@ -88,7 +88,7 @@ html, body, [class*="css"] {
   display: flex;
   align-items: stretch;
   overflow: hidden;
-  min-height: 165px;
+  min-height: 196px;
   box-shadow: 0 2px 6px rgba(16, 185, 129, 0.08);
 }
 .accent-kpi-icon {
@@ -108,18 +108,14 @@ html, body, [class*="css"] {
 .accent-kpi.cyan .accent-kpi-val { color: #0284c7; }
 .accent-kpi-sub { font-size: 0.74rem; color: var(--muted); margin-top: 4px; }
 
-/* Gauge cards: prevent vertical clipping of arcs and numbers */
+/* Gauge cards: allow full chart height without iframe clipping */
 div[data-testid="stPlotlyChart"]:has(.js-plotly-plot .indicatorlayer) {
   background: var(--card-bg);
   border: 1.5px solid var(--card-border);
   border-radius: 12px;
-  padding: 6px 8px 6px;
+  padding: 6px 8px 10px;
   box-shadow: 0 2px 6px rgba(16, 185, 129, 0.08);
-  min-height: 165px;
-}
-div[data-testid="stPlotlyChart"]:has(.js-plotly-plot .indicatorlayer) > div,
-div[data-testid="stPlotlyChart"]:has(.js-plotly-plot .indicatorlayer) iframe {
-  min-height: 155px !important;
+  overflow: visible;
 }
 
 .viz-card {
@@ -266,26 +262,26 @@ def gauge_kpi(col, title: str, value: float, max_val: float, color: str, suffix:
             number={
                 "suffix": suffix,
                 "valueformat": ".1f" if suffix == "%" else ".2f",
-                "font": {"size": 18, "weight": 700, "color": "#334155"},
+                "font": {"size": 20, "weight": 700, "color": "#334155"},
             },
             title={
                 "text": f"<b>{title}</b>",
-                "font": {"size": 10.5, "color": "#475569"},
+                "font": {"size": 11, "color": "#475569"},
             },
-            domain={"x": [0.08, 0.92], "y": [0.08, 0.78]},
+            domain={"x": [0.06, 0.94], "y": [0.06, 0.84]},
             gauge={
                 "shape": "angular",
                 "axis": {"range": [0, safe_max], "visible": False},
-                "bar": {"color": color, "thickness": 0.32},
+                "bar": {"color": color, "thickness": 0.28},
                 "bgcolor": "#e5e7eb",
                 "borderwidth": 0,
             },
         )
     )
     fig.update_layout(
-        height=155,
+        height=195,
         autosize=True,
-        margin=dict(l=6, r=6, t=28, b=8),
+        margin=dict(l=8, r=8, t=30, b=14),
         paper_bgcolor="#ffffff",
         plot_bgcolor="#ffffff",
     )

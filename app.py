@@ -120,19 +120,20 @@ html, body, [class*="css"] {
 .accent-kpi.cyan .accent-kpi-val { color: #0284c7; }
 .accent-kpi-sub { font-size: 0.73rem; color: var(--muted); margin-top: 4px; }
 
-.gauge-card-shell {
+.gauge-wrap {
   background: var(--card-bg);
   border: 1.5px solid var(--card-border);
   border-radius: 12px;
-  padding: 4px 6px 6px;
+  padding: 8px 10px 6px;
   box-shadow: 0 2px 6px rgba(16, 185, 129, 0.08);
-  overflow: visible;
 }
-div[data-testid="stPlotlyChart"]:has(.js-plotly-plot .indicatorlayer) {
-  background: transparent;
-  border: none;
-  box-shadow: none;
-  overflow: visible;
+.gauge-val {
+  text-align: center;
+  font-size: 1.35rem;
+  font-weight: 800;
+  color: #1e293b;
+  margin-top: -26px;
+  line-height: 1.1;
 }
 
 .viz-card {
@@ -391,17 +392,14 @@ def accent_kpi(col, icon: str, label: str, value: str, change: str, variant: str
 def gauge_kpi(col, title: str, value: float, max_val: float, color: str, suffix: str = ""):
     safe_max = max(float(max_val), 1.0)
     clamped = max(0.0, min(float(value), safe_max))
+    formatted_val = f"{clamped:.1f}{suffix}" if suffix == "%" else f"{clamped:.2f}{suffix}"
+
     fig = go.Figure(
         go.Indicator(
-            mode="gauge+number",
+            mode="gauge",
             value=clamped,
-            number={
-                "suffix": suffix,
-                "valueformat": ".1f" if suffix == "%" else ".2f",
-                "font": {"size": 20, "weight": 700, "color": "#334155"},
-            },
-            title={"text": f"<b>{title}</b>", "font": {"size": 11, "color": "#475569"}},
-            domain={"x": [0.06, 0.94], "y": [0.06, 0.84]},
+            title={"text": f"<b>{title}</b>", "font": {"size": 12, "color": "#475569"}},
+            domain={"x": [0.04, 0.96], "y": [0.15, 0.92]},
             gauge={
                 "shape": "angular",
                 "axis": {"range": [0, safe_max], "visible": False},
@@ -412,15 +410,16 @@ def gauge_kpi(col, title: str, value: float, max_val: float, color: str, suffix:
         )
     )
     fig.update_layout(
-        height=170,
+        height=155,
         autosize=True,
-        margin=dict(l=8, r=8, t=26, b=8),
+        margin=dict(l=6, r=6, t=28, b=0),
         paper_bgcolor="#ffffff",
         plot_bgcolor="#ffffff",
     )
     with col:
-        st.markdown('<div class="gauge-card-shell">', unsafe_allow_html=True)
+        st.markdown('<div class="gauge-wrap">', unsafe_allow_html=True)
         st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+        st.markdown(f'<div class="gauge-val">{formatted_val}</div>', unsafe_allow_html=True)
         st.markdown("</div>", unsafe_allow_html=True)
 
 

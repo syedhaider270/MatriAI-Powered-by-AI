@@ -100,7 +100,6 @@ Grade matching ignores spaces, hyphens and the word "Gr/Grade", so `SA 516 Gr 70
 
 ## Limitations
 
-- No OCR for scanned PDFs.
 - The first run downloads the embedding model.
 - BOM lines are allocated in order, so earlier lines take stock first.
 - Review of the report is automated; always verify critical quantities against source records.

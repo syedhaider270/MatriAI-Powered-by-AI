@@ -1,9 +1,17 @@
 """
-app.py - MatriAI main file: page setup, CSS, sidebar, tabs and UI only.
-All logic (data, RAG, LLM, 3-stage AI workflow) lives in workflow.py.
+app.py - MatriAI UI & coordination layer.
+Responsive, Streamlit-deployable inventory, BOM, traceability, RAG Q&A,
+and workflow dashboard.
 Run locally:  streamlit run app.py
 """
+from __future__ import annotations
+
 import io
+import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -19,6 +27,9 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+
+STATE_DIR = Path(".matriai_state")
+STATE_FILE = STATE_DIR / "workspace_state.json"
 
 CSS = """
 <style>
@@ -48,16 +59,16 @@ html, body, [class*="css"] {
 
 .block-container {
   padding-top: 0.7rem !important;
-  padding-bottom: 3.1rem !important;
-  padding-left: 1.15rem !important;
-  padding-right: 1.15rem !important;
+  padding-bottom: 3.6rem !important;
+  padding-left: clamp(0.65rem, 1.4vw, 1.35rem) !important;
+  padding-right: clamp(0.65rem, 1.4vw, 1.35rem) !important;
   max-width: 100% !important;
 }
 
 .inv-banner {
   background: linear-gradient(90deg, #1d4ed8 0%, #0ea5e9 48%, #22c55e 100%);
   border-radius: 14px;
-  padding: 10px 20px;
+  padding: 11px 18px;
   color: #ffffff;
   margin-bottom: 10px;
   display: flex;
@@ -67,9 +78,9 @@ html, body, [class*="css"] {
   gap: 10px;
   box-shadow: 0 4px 14px rgba(15, 23, 42, 0.14);
 }
-.inv-banner-left { display: flex; align-items: center; gap: 12px; }
-.inv-banner h1 { margin: 0; font-size: 1.25rem; font-weight: 800; color: #ffffff; }
-.inv-banner p { margin: 1px 0 0; font-size: 0.72rem; color: rgba(255,255,255,0.9); text-transform: uppercase; }
+.inv-banner-left { display: flex; align-items: center; gap: 12px; min-width: 240px; }
+.inv-banner h1 { margin: 0; font-size: clamp(1.05rem, 1.6vw, 1.3rem); font-weight: 800; color: #ffffff; }
+.inv-banner p { margin: 2px 0 0; font-size: 0.72rem; color: rgba(255,255,255,0.92); text-transform: uppercase; }
 .inv-banner-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .inv-chip {
   background: rgba(255,255,255,0.18);
@@ -79,6 +90,7 @@ html, body, [class*="css"] {
   font-size: 0.72rem;
   font-weight: 700;
   color: #ffffff;
+  white-space: nowrap;
 }
 
 .accent-kpi {
@@ -88,33 +100,38 @@ html, body, [class*="css"] {
   display: flex;
   align-items: stretch;
   overflow: hidden;
-  min-height: 196px;
+  min-height: 170px;
   box-shadow: 0 2px 6px rgba(16, 185, 129, 0.08);
 }
 .accent-kpi-icon {
-  width: 58px;
+  width: 54px;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 1.45rem;
+  font-size: 1.4rem;
   color: #ffffff;
   background: linear-gradient(180deg, #22c55e 0%, #16a34a 100%);
   flex-shrink: 0;
 }
 .accent-kpi.cyan .accent-kpi-icon { background: linear-gradient(180deg, #06b6d4 0%, #0284c7 100%); }
-.accent-kpi-body { padding: 12px 14px; display: flex; flex-direction: column; justify-content: center; }
+.accent-kpi-body { padding: 12px 14px; display: flex; flex-direction: column; justify-content: center; min-width: 0; }
 .accent-kpi-lbl { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
-.accent-kpi-val { font-size: 1.48rem; font-weight: 800; line-height: 1.15; color: #22c55e; }
+.accent-kpi-val { font-size: clamp(1.15rem, 1.5vw, 1.48rem); font-weight: 800; line-height: 1.15; color: #22c55e; word-break: break-word; }
 .accent-kpi.cyan .accent-kpi-val { color: #0284c7; }
-.accent-kpi-sub { font-size: 0.74rem; color: var(--muted); margin-top: 4px; }
+.accent-kpi-sub { font-size: 0.73rem; color: var(--muted); margin-top: 4px; }
 
-/* Gauge cards: allow full chart height without iframe clipping */
-div[data-testid="stPlotlyChart"]:has(.js-plotly-plot .indicatorlayer) {
+.gauge-card-shell {
   background: var(--card-bg);
   border: 1.5px solid var(--card-border);
   border-radius: 12px;
-  padding: 6px 8px 10px;
+  padding: 4px 6px 6px;
   box-shadow: 0 2px 6px rgba(16, 185, 129, 0.08);
+  overflow: visible;
+}
+div[data-testid="stPlotlyChart"]:has(.js-plotly-plot .indicatorlayer) {
+  background: transparent;
+  border: none;
+  box-shadow: none;
   overflow: visible;
 }
 
@@ -122,26 +139,28 @@ div[data-testid="stPlotlyChart"]:has(.js-plotly-plot .indicatorlayer) {
   background: var(--card-bg);
   border: 1.5px solid var(--card-border);
   border-radius: 14px;
-  padding: 10px 12px 6px;
+  padding: 10px 12px 8px;
   box-shadow: 0 2px 8px rgba(16, 185, 129, 0.08);
+  margin-bottom: 6px;
 }
-.viz-title { font-size: 0.96rem; font-weight: 700; color: var(--ink); margin: 0 0 2px; }
+.viz-title { font-size: 0.95rem; font-weight: 700; color: var(--ink); margin: 0 0 2px; }
+.viz-note { font-size: 0.72rem; color: var(--muted); margin-bottom: 4px; }
 
 .ask-panel {
   background: var(--card-bg);
   border: 1.5px solid var(--card-border);
   border-radius: 14px;
   padding: 10px 14px;
-  margin-top: 8px;
+  margin-top: 10px;
   box-shadow: 0 2px 8px rgba(16, 185, 129, 0.08);
 }
-.ask-panel-hdr { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
+.ask-panel-hdr { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .ask-panel-hdr h3 { margin: 0; font-size: 0.95rem; font-weight: 700; color: var(--ink); }
 .ask-panel-hdr span { font-size: 0.75rem; color: var(--muted); }
 
-.stTabs [data-baseweb="tab-list"] { gap: 6px; margin-bottom: 8px; }
+.stTabs [data-baseweb="tab-list"] { gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
 .stTabs [data-baseweb="tab"] {
-  background: rgba(255,255,255,0.75);
+  background: rgba(255,255,255,0.78);
   border: 1px solid var(--card-border);
   border-radius: 999px;
   padding: 4px 14px;
@@ -169,8 +188,6 @@ div[data-testid="stPlotlyChart"]:has(.js-plotly-plot .indicatorlayer) {
 .stage.failed { border-top-color: #ef4444; }
 .stage.skipped { border-top-color: #94a3b8; opacity: 0.75; }
 
-div[data-testid="stVerticalBlock"] > div { gap: 0.42rem; }
-
 .inv-footer {
   position: fixed;
   left: 0;
@@ -179,10 +196,15 @@ div[data-testid="stVerticalBlock"] > div { gap: 0.42rem; }
   background: linear-gradient(90deg, #1d4ed8 0%, #0ea5e9 50%, #22c55e 100%);
   color: #ffffff;
   padding: 6px 18px;
-  font-size: 0.78rem;
+  font-size: 0.76rem;
   font-weight: 700;
   text-align: center;
   z-index: 999;
+}
+
+@media (max-width: 768px) {
+  .accent-kpi { min-height: 110px; }
+  .inv-footer { font-size: 0.68rem; padding: 5px 10px; }
 }
 </style>
 """
@@ -196,6 +218,8 @@ GROQ_MODELS = [
     "Custom...",
 ]
 
+DEPARTMENTS = ["Stores", "Quality Control (QC)", "Production", "Planning"]
+
 
 @st.cache_resource(show_spinner="Loading embedding model (first time only)...")
 def load_embedder(name: str):
@@ -204,9 +228,12 @@ def load_embedder(name: str):
 
 def get_default_key() -> str:
     try:
-        return str(st.secrets.get("GROQ_API_KEY", "") or "")
+        secret_key = str(st.secrets.get("GROQ_API_KEY", "") or "")
+        if secret_key:
+            return secret_key
     except Exception:
-        return ""
+        pass
+    return str(os.environ.get("GROQ_API_KEY", "") or "")
 
 
 def to_files(uploads):
@@ -215,7 +242,8 @@ def to_files(uploads):
 
 def excel_bytes(df: pd.DataFrame) -> bytes:
     buf = io.BytesIO()
-    df.to_excel(buf, index=False)
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        df.to_excel(writer, index=False, sheet_name="Data")
     return buf.getvalue()
 
 
@@ -232,6 +260,115 @@ def status_style(v):
         return ""
     bg, fg = pair
     return f"background-color:{bg}; color:{fg}; font-weight:600"
+
+
+def ensure_inventory_schema(df: pd.DataFrame) -> pd.DataFrame:
+    out = df.copy()
+    defaults: dict[str, Any] = {
+        "grade": "",
+        "thickness": 0.0,
+        "dimensions": "",
+        "heat_no": "",
+        "location": "Main Store",
+        "total_qty": 0.0,
+        "reserved": 0.0,
+        "pending_qc": 0.0,
+        "qc_hold": 0.0,
+        "rejected": 0.0,
+        "qc_notes": "",
+    }
+    for col, default in defaults.items():
+        if col not in out.columns:
+            out[col] = default
+    num_cols = ["thickness", "total_qty", "reserved", "pending_qc", "qc_hold", "rejected"]
+    for col in num_cols:
+        out[col] = pd.to_numeric(out[col], errors="coerce").fillna(0.0)
+    out["usable_stock"] = (
+        out["total_qty"] - out["reserved"] - out["pending_qc"] - out["qc_hold"] - out["rejected"]
+    ).clip(lower=0.0)
+
+    def _status(row):
+        if row["total_qty"] <= 0 or row["usable_stock"] <= 0:
+            return "Unusable"
+        if row["usable_stock"] < row["total_qty"] * 0.99:
+            return "Partly blocked"
+        return "Available"
+
+    out["stock_status"] = out.apply(_status, axis=1)
+    return out.reset_index(drop=True)
+
+
+def safe_kpis(inv: pd.DataFrame) -> dict[str, float]:
+    inv = ensure_inventory_schema(inv)
+    try:
+        k = dict(wf.inventory_kpis(inv))
+    except Exception:
+        k = {}
+    k.setdefault("total_qty", float(inv["total_qty"].sum()))
+    k.setdefault("total_lines", int(len(inv)))
+    k.setdefault("usable_stock", float(inv["usable_stock"].sum()))
+    k.setdefault("reserved", float(inv["reserved"].sum()))
+    k.setdefault("pending_qc", float(inv["pending_qc"].sum()))
+    k.setdefault("qc_hold", float(inv["qc_hold"].sum()))
+    k.setdefault("rejected", float(inv["rejected"].sum()))
+    return k
+
+
+def save_workspace_to_disk() -> None:
+    if not st.session_state.get("persist_state", False):
+        return
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        compact_chat = []
+        for m in st.session_state.get("chat", [])[-40:]:
+            item = {"role": m.get("role", "user"), "content": m.get("content", "")}
+            if m.get("hits"):
+                item["hits"] = [
+                    {
+                        "label": h.get("label", "Document"),
+                        "score": float(h.get("score", 0.0) or 0.0),
+                        "text": str(h.get("text", ""))[:500],
+                    }
+                    for h in m["hits"][:3]
+                ]
+            compact_chat.append(item)
+
+        payload = {
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "inventory": st.session_state["inventory"].to_json(orient="records")
+            if st.session_state.get("inventory") is not None
+            else None,
+            "bom": st.session_state["bom"].to_json(orient="records")
+            if st.session_state.get("bom") is not None
+            else None,
+            "chat": compact_chat,
+            "handoffs": st.session_state.get("handoffs", []),
+            "doc_warn": st.session_state.get("doc_warn", []),
+        }
+        STATE_FILE.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def load_workspace_from_disk() -> None:
+    if not st.session_state.get("persist_state", False) or not STATE_FILE.exists():
+        return
+    try:
+        payload = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        if payload.get("inventory"):
+            st.session_state["inventory"] = ensure_inventory_schema(
+                pd.DataFrame(json.loads(payload["inventory"]))
+            )
+        if payload.get("bom"):
+            st.session_state["bom"] = pd.DataFrame(json.loads(payload["bom"]))
+        if isinstance(payload.get("chat"), list):
+            st.session_state["chat"] = payload["chat"]
+        if isinstance(payload.get("handoffs"), list):
+            st.session_state["handoffs"] = payload["handoffs"]
+        if isinstance(payload.get("doc_warn"), list):
+            st.session_state["doc_warn"] = payload["doc_warn"]
+    except Exception:
+        pass
 
 
 def accent_kpi(col, icon: str, label: str, value: str, change: str, variant: str = "green"):
@@ -254,7 +391,6 @@ def accent_kpi(col, icon: str, label: str, value: str, change: str, variant: str
 def gauge_kpi(col, title: str, value: float, max_val: float, color: str, suffix: str = ""):
     safe_max = max(float(max_val), 1.0)
     clamped = max(0.0, min(float(value), safe_max))
-
     fig = go.Figure(
         go.Indicator(
             mode="gauge+number",
@@ -264,10 +400,7 @@ def gauge_kpi(col, title: str, value: float, max_val: float, color: str, suffix:
                 "valueformat": ".1f" if suffix == "%" else ".2f",
                 "font": {"size": 20, "weight": 700, "color": "#334155"},
             },
-            title={
-                "text": f"<b>{title}</b>",
-                "font": {"size": 11, "color": "#475569"},
-            },
+            title={"text": f"<b>{title}</b>", "font": {"size": 11, "color": "#475569"}},
             domain={"x": [0.06, 0.94], "y": [0.06, 0.84]},
             gauge={
                 "shape": "angular",
@@ -279,13 +412,16 @@ def gauge_kpi(col, title: str, value: float, max_val: float, color: str, suffix:
         )
     )
     fig.update_layout(
-        height=195,
+        height=170,
         autosize=True,
-        margin=dict(l=8, r=8, t=30, b=14),
+        margin=dict(l=8, r=8, t=26, b=8),
         paper_bgcolor="#ffffff",
         plot_bgcolor="#ffffff",
     )
-    col.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+    with col:
+        st.markdown('<div class="gauge-card-shell">', unsafe_allow_html=True)
+        st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+        st.markdown("</div>", unsafe_allow_html=True)
 
 
 def build_llm(temperature: float):
@@ -312,7 +448,7 @@ def run_chat_question(q: str, top_k: int, temperature: float, scope: str = "All 
     if index is not None and scope in ("All Sources", "Documents Only"):
         _step(0.35, "Searching indexed documents...")
         hits = index.search(q, top_k)
-        srcs = list(dict.fromkeys(h["label"] for h in hits))
+        srcs = list(dict.fromkeys(h.get("label", "Document") for h in hits))
     else:
         _step(0.35, "Checking inventory & BOM context...")
 
@@ -320,15 +456,12 @@ def run_chat_question(q: str, top_k: int, temperature: float, scope: str = "All 
     try:
         if llm is None:
             raise wf.LLMUnavailable("No API key available, or offline mode is on.")
-        if hasattr(wf, "answer_any_question"):
-            ans = wf.answer_any_question(llm, q, hits, inventory=inv, bom=bom)
-        else:
-            ans = wf.answer_from_context(llm, q, hits)
+        ans = wf.answer_any_question(llm, q, hits, inventory=inv, bom=bom)
     except wf.LLMError as exc:
         _step(0.85, "LLM unavailable, preparing fallback excerpts...")
         if hits:
             ans = f"⚠️ Model unavailable ({exc}). Top matching excerpts:\n\n" + "\n\n".join(
-                f"- **[{h['label']}]** {h['text'][:240].strip()}..." for h in hits[:3]
+                f"- **[{h.get('label', 'Doc')}]** {str(h.get('text', ''))[:240].strip()}..." for h in hits[:3]
             )
         else:
             ans = f"⚠️ Model unavailable ({exc}). Upload & index documents or check your Groq API key."
@@ -338,7 +471,8 @@ def run_chat_question(q: str, top_k: int, temperature: float, scope: str = "All 
         text = f"{ans}\n\n**Sources ({scope}):** " + "; ".join(f"`{s}`" for s in srcs)
     else:
         text = f"{ans}\n\n**Scope:** `{scope}`"
-    st.session_state["chat"].append({"role": "assistant", "content": text})
+    st.session_state["chat"].append({"role": "assistant", "content": text, "hits": hits[:5]})
+    save_workspace_to_disk()
     _step(1.0, "Done.")
 
 
@@ -358,27 +492,38 @@ def run_chat_with_progress(q: str, top_k: int, temperature: float, scope: str = 
 def chat_to_markdown(chat: list[dict]) -> str:
     lines = ["# MatriAI Ask Q&A Export", ""]
     for m in chat:
-        role = "User" if m["role"] == "user" else "MatriAI"
-        lines.append(f"### {role}\n{m['content']}\n")
+        role = "User" if m.get("role") == "user" else "MatriAI"
+        lines.append(f"### {role}\n{m.get('content', '')}\n")
     return "\n".join(lines)
 
 
-for k, v in {
+defaults = {
     "inventory": None,
     "inv_warn": [],
     "bom": None,
     "bom_warn": [],
     "index": None,
     "chat": [],
+    "handoffs": [],
     "result": None,
     "doc_warn": [],
-    "top_metric": "Value",
-}.items():
+    "top_metric": "Usable Stock",
+    "persist_state": False,
+    "workspace_loaded": False,
+    "show_qa_export": False,
+}
+for k, v in defaults.items():
     st.session_state.setdefault(k, v)
+
+if not st.session_state["workspace_loaded"]:
+    load_workspace_from_disk()
+    st.session_state["workspace_loaded"] = True
 
 inv_lbl = "Inventory ✓" if st.session_state["inventory"] is not None else "Inventory —"
 bom_lbl = "BOM ✓" if st.session_state["bom"] is not None else "BOM —"
-doc_lbl = f"Docs ({st.session_state['index'].n_files}) ✓" if st.session_state["index"] is not None else "Docs —"
+idx_obj = st.session_state["index"]
+doc_lbl = f"Docs ({getattr(idx_obj, 'n_files', 0)}) ✓" if idx_obj is not None else "Docs —"
+
 st.markdown(
     f"""
     <div class="inv-banner">
@@ -386,7 +531,7 @@ st.markdown(
         <div style="font-size:1.55rem;">📦</div>
         <div>
           <h1>INVENTORY <span style="font-weight:500;">dashboard</span> · MatriAI</h1>
-          <p>Groq LLM · Manufacturing Analytics &amp; Document Intelligence</p>
+          <p>Groq LLM · Manufacturing Analytics, Traceability &amp; Document Intelligence</p>
         </div>
       </div>
       <div class="inv-banner-right">
@@ -401,6 +546,7 @@ st.markdown(
 
 with st.sidebar:
     st.header("⚙️ Controls")
+    dept_lens = st.selectbox("Department Lens", DEPARTMENTS, index=0)
     choice = st.selectbox("Model", GROQ_MODELS, index=0)
     model = st.text_input("Custom model ID", value="openai/gpt-oss-20b") if choice == "Custom..." else choice
     st.session_state["model"] = model.strip() or "openai/gpt-oss-20b"
@@ -413,6 +559,15 @@ with st.sidebar:
         + ("set" if st.session_state["user_key"] else "none")
     )
     st.session_state["offline"] = st.checkbox("Offline mode (no LLM)", value=False)
+    persist_next = st.checkbox(
+        "Persist workspace locally (single-user local only)",
+        value=st.session_state["persist_state"],
+    )
+    if persist_next != st.session_state["persist_state"]:
+        st.session_state["persist_state"] = persist_next
+        if persist_next:
+            save_workspace_to_disk()
+
     st.subheader("RAG Settings")
     chunk_size = st.slider("Chunk size (chars)", 300, 3000, 1000, 100)
     overlap = st.slider("Chunk overlap", 0, 500, 150, 25)
@@ -424,11 +579,12 @@ with st.sidebar:
     ocr_lang = st.text_input("OCR language code", value="eng", disabled=not ocr_ok)
     st.caption("🔎 OCR: " + ("ready" if ocr_ok else f"unavailable - {ocr_msg}"))
     c1, c2 = st.columns(2)
-    if c1.button("🗑 Clear index", use_container_width=True):
+    if c1.button("🗑 Clear index", width="stretch"):
         st.session_state["index"], st.session_state["chat"] = None, []
+        save_workspace_to_disk()
         st.rerun()
-    rebuild = c2.button("🔁 Rebuild", use_container_width=True)
-    if st.button("Test connection", use_container_width=True):
+    rebuild = c2.button("🔁 Rebuild", width="stretch")
+    if st.button("Test connection", width="stretch"):
         llm = build_llm(0.0)
         if llm is None:
             st.warning("No API key available (or offline mode is on).")
@@ -439,12 +595,19 @@ with st.sidebar:
             except wf.LLMError as exc:
                 st.error(f"Connection failed: {exc}")
 
-tab_dash, tab_inv, tab_bom, tab_rag, tab_wf = st.tabs(
-    ["📊 Dashboard", "📦 Inventory", "🧾 BOM Analysis", "📄 Documents", "🤖 AI Workflow"]
+tab_dash, tab_inv, tab_bom, tab_trace, tab_rag, tab_wf = st.tabs(
+    [
+        "📊 Dashboard",
+        "📦 Inventory",
+        "🧾 BOM Analysis",
+        "🔗 Traceability & Handoffs",
+        "📄 Documents",
+        "🤖 AI Workflow",
+    ]
 )
 
 with tab_inv:
-    st.subheader("Inventory upload")
+    st.subheader("Inventory upload, search & lot management")
     ups = st.file_uploader(
         "Inventory files (Excel / CSV)",
         type=["xlsx", "xlsm", "xls", "csv"],
@@ -454,13 +617,10 @@ with tab_inv:
     if ups:
         try:
             raw = wf.combine_tables(to_files(ups), int(header_row))
-            auto = wf.auto_map_columns(
-                [c for c in raw.columns if c != "source_file"],
-                wf.INV_SYNONYMS,
-                wf.INV_FUZZY_ORDER,
-            )
+            cols_no_src = [c for c in raw.columns if c != "source_file"]
+            auto = wf.auto_map_columns(cols_no_src, wf.INV_SYNONYMS, wf.INV_FUZZY_ORDER)
             with st.expander("Column mapping", expanded=len(auto) < 6):
-                opts = ["(none)"] + [c for c in raw.columns if c != "source_file"]
+                opts = ["(none)"] + cols_no_src
                 mapping, cols = {}, st.columns(3)
                 for i, (fld, label) in enumerate(wf.INV_LABELS.items()):
                     pre = auto.get(fld)
@@ -470,35 +630,145 @@ with tab_inv:
                     if sel != "(none)":
                         mapping[fld] = sel
             inv, warns = wf.normalize_inventory(raw, mapping)
-            st.session_state["inventory"], st.session_state["inv_warn"] = inv, warns
+            st.session_state["inventory"] = ensure_inventory_schema(inv)
+            st.session_state["inv_warn"] = warns
+            save_workspace_to_disk()
         except wf.DataError as exc:
             st.session_state["inventory"] = None
             st.error(str(exc))
+
     inv = st.session_state["inventory"]
     for w in st.session_state["inv_warn"]:
         st.warning(w)
+
+    with st.expander("➕ Add new material lot"):
+        with st.form("add_lot_form", clear_on_submit=True):
+            a1, a2, a3, a4 = st.columns(4)
+            n_grade = a1.text_input("Grade*", placeholder="e.g. SA516 Gr.70")
+            n_heat = a2.text_input("Heat / Batch #", placeholder="e.g. H-4091")
+            n_thick = a3.number_input("Thickness (mm)", min_value=0.0, value=12.0, step=0.5)
+            n_dim = a4.text_input("Dimensions", placeholder="e.g. 2400x6000")
+            b1, b2, b3, b4, b5 = st.columns(5)
+            n_loc = b1.text_input("Location", value="Bay A-1")
+            n_qty = b2.number_input("Total Qty*", min_value=0.0, value=100.0, step=10.0)
+            n_res = b3.number_input("Reserved", min_value=0.0, value=0.0, step=5.0)
+            n_pqc = b4.number_input("Pending QC", min_value=0.0, value=0.0, step=5.0)
+            n_hold = b5.number_input("QC Hold", min_value=0.0, value=0.0, step=5.0)
+            if st.form_submit_button("Add Lot", type="primary"):
+                if not n_grade.strip():
+                    st.error("Grade is required.")
+                else:
+                    base_df = ensure_inventory_schema(inv) if inv is not None else ensure_inventory_schema(pd.DataFrame())
+                    new_row = pd.DataFrame(
+                        [
+                            {
+                                "grade": n_grade.strip(),
+                                "heat_no": n_heat.strip(),
+                                "thickness": float(n_thick),
+                                "dimensions": n_dim.strip(),
+                                "location": n_loc.strip() or "Main Store",
+                                "total_qty": float(n_qty),
+                                "reserved": float(n_res),
+                                "pending_qc": float(n_pqc),
+                                "qc_hold": float(n_hold),
+                                "rejected": 0.0,
+                                "qc_notes": "",
+                            }
+                        ]
+                    )
+                    st.session_state["inventory"] = ensure_inventory_schema(pd.concat([base_df, new_row], ignore_index=True))
+                    save_workspace_to_disk()
+                    st.rerun()
+
     if inv is None:
-        st.info("Upload an inventory file to begin.")
+        st.info("Upload an inventory file or add a material lot above to begin.")
     else:
-        show = inv.rename(columns={**wf.INV_LABELS, "usable_stock": "Usable Stock", "stock_status": "Status"})
-        st.dataframe(show.style.map(status_style, subset=["Status"]), use_container_width=True, hide_index=True, height=340)
+        inv = ensure_inventory_schema(inv)
+        f1, f2, f3, f4, f5 = st.columns(5)
+        q_search = f1.text_input("Search grade / heat / dims", placeholder="Type to filter...")
+        grades = sorted([g for g in inv["grade"].dropna().astype(str).unique() if g])
+        locs = sorted([l for l in inv["location"].dropna().astype(str).unique() if l])
+        sel_grades = f2.multiselect("Grade", grades)
+        sel_locs = f3.multiselect("Storage Location", locs)
+        sel_status = f4.multiselect("Status", ["Available", "Partly blocked", "Unusable"])
+        min_usable = f5.number_input("Min usable stock", min_value=0.0, value=0.0, step=10.0)
+
+        max_th = float(inv["thickness"].max()) if len(inv) else 100.0
+        th_range = st.slider("Thickness range (mm)", 0.0, max(max_th, 1.0), (0.0, max(max_th, 1.0)))
+
+        mask = pd.Series(True, index=inv.index)
+        if q_search.strip():
+            needle = q_search.strip().lower()
+            hay = (
+                inv["grade"].astype(str)
+                + " "
+                + inv["heat_no"].astype(str)
+                + " "
+                + inv["dimensions"].astype(str)
+                + " "
+                + inv["location"].astype(str)
+            ).str.lower()
+            mask &= hay.str.contains(needle, regex=False)
+        if sel_grades:
+            mask &= inv["grade"].isin(sel_grades)
+        if sel_locs:
+            mask &= inv["location"].isin(sel_locs)
+        if sel_status:
+            mask &= inv["stock_status"].isin(sel_status)
+        mask &= inv["usable_stock"] >= float(min_usable)
+        mask &= (inv["thickness"] >= th_range[0]) & (inv["thickness"] <= th_range[1])
+
+        filtered = inv[mask].copy()
+        st.caption(f"Showing **{len(filtered)}** of **{len(inv)}** records.")
+
+        edit_mode = st.toggle("Enable inline editing & disposition updates", value=False)
+        if edit_mode:
+            edited = st.data_editor(
+                filtered,
+                width="stretch",
+                hide_index=True,
+                num_rows="dynamic",
+                height=340,
+                key="inv_editor",
+            )
+            if st.button("💾 Save inventory edits", type="primary"):
+                remaining = inv.drop(index=filtered.index, errors="ignore")
+                merged = ensure_inventory_schema(pd.concat([remaining, edited], ignore_index=True))
+                st.session_state["inventory"] = merged
+                save_workspace_to_disk()
+                st.success("Inventory updated.")
+                st.rerun()
+        else:
+            show = filtered.rename(
+                columns={
+                    **wf.INV_LABELS,
+                    "heat_no": "Heat / Batch",
+                    "location": "Location",
+                    "usable_stock": "Usable Stock",
+                    "stock_status": "Status",
+                }
+            )
+            st.dataframe(
+                show.style.map(status_style, subset=["Status"]) if "Status" in show.columns else show,
+                width="stretch",
+                hide_index=True,
+                height=340,
+            )
+
         d1, d2 = st.columns(2)
-        d1.download_button("⬇ CSV", show.to_csv(index=False), "inventory_filtered.csv", use_container_width=True)
-        d2.download_button("⬇ Excel", excel_bytes(show), "inventory_filtered.xlsx", use_container_width=True)
+        d1.download_button("⬇ CSV (filtered)", filtered.to_csv(index=False), "inventory_filtered.csv", width="stretch")
+        d2.download_button("⬇ Excel (filtered)", excel_bytes(filtered), "inventory_filtered.xlsx", width="stretch")
 
 with tab_bom:
-    st.subheader("Work order / BOM")
+    st.subheader("Work order / BOM readiness")
     bup = st.file_uploader("BOM file (Excel / CSV)", type=["xlsx", "xlsm", "xls", "csv"], key="bom_up")
     if bup:
         try:
             raw = wf.combine_tables(to_files([bup]), int(header_row))
-            auto = wf.auto_map_columns(
-                [c for c in raw.columns if c != "source_file"],
-                wf.BOM_SYNONYMS,
-                wf.BOM_FUZZY_ORDER,
-            )
+            cols_no_src = [c for c in raw.columns if c != "source_file"]
+            auto = wf.auto_map_columns(cols_no_src, wf.BOM_SYNONYMS, wf.BOM_FUZZY_ORDER)
             with st.expander("BOM column mapping", expanded=len(auto) < 3):
-                opts = ["(none)"] + [c for c in raw.columns if c != "source_file"]
+                opts = ["(none)"] + cols_no_src
                 mp, cols = {}, st.columns(3)
                 for i, (fld, label) in enumerate(wf.BOM_LABELS.items()):
                     pre = auto.get(fld)
@@ -509,20 +779,124 @@ with tab_bom:
                         mp[fld] = sel
             bom, warns = wf.normalize_bom(raw, mp)
             st.session_state["bom"], st.session_state["bom_warn"] = bom, warns
+            save_workspace_to_disk()
         except wf.DataError as exc:
             st.session_state["bom"] = None
             st.error(str(exc))
+
     for w in st.session_state["bom_warn"]:
         st.warning(w)
+
     if st.session_state["bom"] is None:
         st.info("Upload a BOM with at least material grade and required quantity.")
     elif st.session_state["inventory"] is None:
         st.warning("Upload the inventory first (Inventory tab).")
     else:
-        res = wf.analyze_bom(st.session_state["inventory"], st.session_state["bom"])
-        st.dataframe(res.style.map(status_style, subset=["Status"]), use_container_width=True, hide_index=True, height=340)
-        short = res[res["Status"] != "Available"]
+        res = wf.analyze_bom(ensure_inventory_schema(st.session_state["inventory"]), st.session_state["bom"])
+        st_col = "Status" if "Status" in res.columns else None
+        n_total = len(res)
+        n_short = int((res["Status"] == "Shortage").sum()) if st_col else 0
+        n_part = int((res["Status"] == "Partial").sum()) if st_col else 0
+        n_avail = int((res["Status"] == "Available").sum()) if st_col else n_total
+
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("BOM Lines", n_total)
+        m2.metric("Available", n_avail)
+        m3.metric("Partial", n_part)
+        m4.metric("Shortages", n_short)
+
+        st.dataframe(
+            res.style.map(status_style, subset=["Status"]) if st_col else res,
+            width="stretch",
+            hide_index=True,
+            height=340,
+        )
+        short = res[res["Status"] != "Available"] if st_col else res.iloc[0:0]
+        if len(short) == 0:
+            st.caption("No shortages or partial lines found.")
         st.download_button("⬇ Shortage report (Excel)", excel_bytes(short), "shortage_report.xlsx")
+
+with tab_trace:
+    st.subheader(f"Heat/Batch Traceability & Cross-Department Handoffs · Lens: {dept_lens}")
+    inv = st.session_state.get("inventory")
+    idx = st.session_state.get("index")
+
+    c_left, c_right = st.columns([1.2, 1.0], gap="medium")
+    with c_left:
+        st.markdown("#### 🔍 Lot-to-Document Trace Lookup")
+        if inv is None or len(inv) == 0:
+            st.info("Load inventory records to trace heats and grades.")
+        else:
+            inv_df = ensure_inventory_schema(inv)
+            lot_labels = [
+                f"{r.get('grade', '')} | Heat: {r.get('heat_no') or 'N/A'} | Loc: {r.get('location') or 'N/A'}"
+                for _, r in inv_df.iterrows()
+            ]
+            chosen = st.selectbox("Select inventory lot", lot_labels)
+            chosen_idx = lot_labels.index(chosen)
+            row = inv_df.iloc[chosen_idx]
+            st.json(
+                {
+                    "grade": row.get("grade"),
+                    "heat_no": row.get("heat_no"),
+                    "thickness_mm": float(row.get("thickness", 0.0)),
+                    "dimensions": row.get("dimensions"),
+                    "location": row.get("location"),
+                    "usable_stock": float(row.get("usable_stock", 0.0)),
+                    "reserved": float(row.get("reserved", 0.0)),
+                    "pending_qc": float(row.get("pending_qc", 0.0)),
+                    "qc_hold": float(row.get("qc_hold", 0.0)),
+                    "rejected": float(row.get("rejected", 0.0)),
+                }
+            )
+            if st.button("Trace MTC / Inspection Docs", type="primary"):
+                if idx is None:
+                    st.warning("Index technical documents in the **Documents** tab first.")
+                else:
+                    query = f"grade {row.get('grade', '')} heat {row.get('heat_no', '')} MTC inspection test certificate"
+                    hits = idx.search(query, top_k)
+                    if not hits:
+                        st.info("No matching document excerpts found.")
+                    for h in hits:
+                        score_val = float(h.get("score", 0.0) or 0.0)
+                        with st.expander(f"📄 {h.get('label', 'Document')} (score: {score_val:.3f})"):
+                            st.write(h.get("text", ""))
+
+    with c_right:
+        st.markdown("#### 🤝 Department Handoff Log")
+        with st.form("handoff_form", clear_on_submit=True):
+            h_from = st.selectbox("From Department", DEPARTMENTS, index=DEPARTMENTS.index(dept_lens))
+            h_to = st.selectbox("To Department", DEPARTMENTS, index=(DEPARTMENTS.index(dept_lens) + 1) % len(DEPARTMENTS))
+            h_ref = st.text_input("Lot / Heat / WO Reference", placeholder="e.g. WO-104 / Heat H-4091")
+            h_note = st.text_area("Handoff Note / Disposition Action", height=75)
+            if st.form_submit_button("Post Handoff", type="primary"):
+                if h_note.strip():
+                    st.session_state["handoffs"].insert(
+                        0,
+                        {
+                            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                            "from": h_from,
+                            "to": h_to,
+                            "ref": h_ref.strip() or "General",
+                            "note": h_note.strip(),
+                            "signed_off": False,
+                        },
+                    )
+                    save_workspace_to_disk()
+                    st.rerun()
+
+        handoffs = st.session_state.get("handoffs", [])
+        if not handoffs:
+            st.caption("No handoff notes yet.")
+        else:
+            for i, h in enumerate(handoffs):
+                st.markdown(f"**{h['from']} → {h['to']}** · `{h['ref']}` · *{h['timestamp']}*")
+                st.write(h["note"])
+                checked = st.checkbox("Signed off", value=bool(h.get("signed_off")), key=f"ho_sign_{i}")
+                if checked != bool(h.get("signed_off")):
+                    st.session_state["handoffs"][i]["signed_off"] = checked
+                    save_workspace_to_disk()
+                st.divider()
 
 with tab_rag:
     st.subheader("Upload & index documents")
@@ -554,6 +928,7 @@ with tab_rag:
                 lambda f: bar.progress(f, text="Embedding chunks..."),
             )
             bar.empty()
+            save_workspace_to_disk()
             st.success(f"Indexed {len(chunks)} chunks from {st.session_state['index'].n_files} file(s).")
         except Exception as exc:
             st.error(f"Could not build the index: {exc}")
@@ -563,56 +938,106 @@ with tab_rag:
         st.warning(w)
     if st.session_state["index"] is not None:
         idx = st.session_state["index"]
-        st.info(f"Index ready: **{len(idx.chunks)}** chunks across **{idx.n_files}** file(s).")
+        st.info(f"Index ready: **{len(idx.chunks)}** chunks across **{idx.n_files}** file(s). Note: index is in-memory per session; rebuild after container restarts.")
 
 with tab_dash:
     inv, bom, idx = st.session_state["inventory"], st.session_state["bom"], st.session_state["index"]
 
     if inv is not None:
-        k = wf.inventory_kpis(inv)
+        inv_df = ensure_inventory_schema(inv)
+        k = safe_kpis(inv_df)
         total_qty = max(float(k["total_qty"]), 1.0)
         usable_qty = float(k["usable_stock"])
-        blocked_qty = float(k["reserved"] + k["pending_qc"] + k["qc_hold"] + k["rejected"])
-        usable_ratio = round((usable_qty / total_qty) * 10.0, 2)
-        coverage_ratio = round(min(1.0, usable_qty / total_qty), 2)
-        qc_days = round((float(k["qc_hold"] + k["pending_qc"]) / total_qty) * 100.0, 2)
+        reserved_qty = float(k["reserved"])
+        pqc_qty = float(k["pending_qc"])
+        hold_qty = float(k["qc_hold"])
+        rej_qty = float(k["rejected"])
+        blocked_qty = reserved_qty + pqc_qty + hold_qty + rej_qty
+
+        usable_idx = round((usable_qty / total_qty) * 10.0, 2)
+        readiness_ratio = round(min(1.0, usable_qty / total_qty), 2)
+        qc_pct = round(((pqc_qty + hold_qty) / total_qty) * 100.0, 2)
 
         k1, k2, g1, g2, g3 = st.columns([1.15, 1.15, 1.0, 1.0, 1.0], gap="small")
         accent_kpi(k1, "💰", "Total Inventory", wf.fmt_num(k["total_qty"]), f"Lines: {int(k['total_lines'])}", "green")
-        accent_kpi(k2, "🛒", "Usable Stock", wf.fmt_num(usable_qty), f"Rejected: {wf.fmt_num(k['rejected'])}", "cyan")
-        gauge_kpi(g1, "USABLE INDEX", usable_ratio, 10.0, "#c084fc")
-        gauge_kpi(g2, "READINESS RATIO", coverage_ratio, 1.0, "#2563eb")
-        gauge_kpi(g3, "HOLD / QC %", qc_days, 100.0, "#fbbf24", suffix="%")
+        accent_kpi(k2, "🛒", "Usable Stock", wf.fmt_num(usable_qty), f"Rejected: {wf.fmt_num(rej_qty)}", "cyan")
+        gauge_kpi(g1, "USABLE INDEX", usable_idx, 10.0, "#c084fc")
+        gauge_kpi(g2, "READINESS RATIO", readiness_ratio, 1.0, "#2563eb")
+        gauge_kpi(g3, "HOLD / QC %", qc_pct, 100.0, "#fbbf24", suffix="%")
 
         left_col, right_col = st.columns([1.85, 1.15], gap="small")
 
         with left_col:
             r2a, r2b = st.columns(2, gap="small")
-            months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-            base_vals = np.linspace(0.88, 1.08, 12) * (usable_qty / 12.0) if usable_qty > 0 else np.zeros(12)
-            change_vals = np.abs(np.sin(np.linspace(0, 3.14, 12))) * (blocked_qty * 0.12 + 1.0)
-
             with r2a:
-                st.markdown('<div class="viz-card"><div class="viz-title">Inventory Stock Over Time</div>', unsafe_allow_html=True)
-                fig_t = go.Figure()
-                fig_t.add_bar(x=months, y=base_vals, name="Usable Stock", marker_color="#22c55e")
-                fig_t.add_scatter(x=months, y=change_vals, name="Hold/Change", mode="lines", line=dict(color="#94a3b8", width=2))
-                fig_t.update_layout(height=185, margin=dict(l=6, r=6, t=12, b=6), paper_bgcolor="#ffffff", plot_bgcolor="#ffffff", legend=dict(orientation="h", y=1.16, x=0, font=dict(size=10)))
-                st.plotly_chart(fig_t, use_container_width=True, config={"displayModeBar": False})
+                st.markdown(
+                    '<div class="viz-card"><div class="viz-title">Stock Composition by Status</div>'
+                    '<div class="viz-note">Computed directly from uploaded inventory</div>',
+                    unsafe_allow_html=True,
+                )
+                comp_df = pd.DataFrame(
+                    {
+                        "Bucket": ["Usable", "Reserved", "Pending QC", "QC Hold", "Rejected"],
+                        "Qty": [usable_qty, reserved_qty, pqc_qty, hold_qty, rej_qty],
+                    }
+                )
+                fig_comp = px.bar(
+                    comp_df,
+                    x="Bucket",
+                    y="Qty",
+                    color="Bucket",
+                    color_discrete_map={
+                        "Usable": "#22c55e",
+                        "Reserved": "#fbbf24",
+                        "Pending QC": "#06b6d4",
+                        "QC Hold": "#c084fc",
+                        "Rejected": "#ef4444",
+                    },
+                )
+                fig_comp.update_layout(
+                    height=190,
+                    margin=dict(l=6, r=6, t=6, b=6),
+                    paper_bgcolor="#ffffff",
+                    plot_bgcolor="#ffffff",
+                    showlegend=False,
+                )
+                st.plotly_chart(fig_comp, use_container_width=True, config={"displayModeBar": False})
                 st.markdown("</div>", unsafe_allow_html=True)
 
             with r2b:
-                st.markdown('<div class="viz-card"><div class="viz-title">QC Hold Trend (Est. Days)</div>', unsafe_allow_html=True)
-                trend_y = 35 + 14 * np.sin(np.linspace(-1.2, 4.2, 12)) + (qc_days * 0.15)
-                fig_d = go.Figure()
-                fig_d.add_scatter(x=months, y=trend_y, mode="lines", fill="tozeroy", line=dict(color="#c084fc", width=2.5), fillcolor="rgba(192, 132, 252, 0.28)")
-                fig_d.update_layout(height=185, margin=dict(l=6, r=6, t=12, b=6), paper_bgcolor="#ffffff", plot_bgcolor="#ffffff")
-                st.plotly_chart(fig_d, use_container_width=True, config={"displayModeBar": False})
+                st.markdown(
+                    '<div class="viz-card"><div class="viz-title">Stock by Storage Location</div>'
+                    '<div class="viz-note">Usable vs blocked quantities per bay/store</div>',
+                    unsafe_allow_html=True,
+                )
+                loc_df = (
+                    inv_df.groupby("location", as_index=False)[["usable_stock", "qc_hold", "pending_qc", "rejected"]]
+                    .sum()
+                    .sort_values("usable_stock", ascending=False)
+                    .head(8)
+                )
+                loc_df["Blocked/QC"] = loc_df["qc_hold"] + loc_df["pending_qc"] + loc_df["rejected"]
+                fig_loc = go.Figure()
+                fig_loc.add_bar(x=loc_df["location"], y=loc_df["usable_stock"], name="Usable", marker_color="#22c55e")
+                fig_loc.add_bar(x=loc_df["location"], y=loc_df["Blocked/QC"], name="Blocked/QC", marker_color="#f59e0b")
+                fig_loc.update_layout(
+                    barmode="stack",
+                    height=190,
+                    margin=dict(l=6, r=6, t=6, b=6),
+                    paper_bgcolor="#ffffff",
+                    plot_bgcolor="#ffffff",
+                    legend=dict(orientation="h", y=1.18, x=0, font=dict(size=9.5)),
+                )
+                st.plotly_chart(fig_loc, use_container_width=True, config={"displayModeBar": False})
                 st.markdown("</div>", unsafe_allow_html=True)
 
             r3a, r3b = st.columns(2, gap="small")
             with r3a:
-                st.markdown('<div class="viz-card"><div class="viz-title">Inventory Movement</div>', unsafe_allow_html=True)
+                st.markdown(
+                    '<div class="viz-card"><div class="viz-title">Inventory Movement Waterfall</div>'
+                    '<div class="viz-note">Gross stock minus reservations, QC &amp; rejections</div>',
+                    unsafe_allow_html=True,
+                )
                 fig_wf = go.Figure(
                     go.Waterfall(
                         orientation="v",
@@ -624,51 +1049,82 @@ with tab_dash:
                         totals={"marker": {"color": "#06b6d4"}},
                     )
                 )
-                fig_wf.update_layout(height=175, margin=dict(l=6, r=6, t=12, b=6), paper_bgcolor="#ffffff", plot_bgcolor="#ffffff")
+                fig_wf.update_layout(height=180, margin=dict(l=6, r=6, t=6, b=6), paper_bgcolor="#ffffff", plot_bgcolor="#ffffff")
                 st.plotly_chart(fig_wf, use_container_width=True, config={"displayModeBar": False})
                 st.markdown("</div>", unsafe_allow_html=True)
 
             with r3b:
-                st.markdown('<div class="viz-card"><div class="viz-title">Usable vs Reserved Analysis</div>', unsafe_allow_html=True)
-                res_vals = np.linspace(0.7, 1.1, 12) * (float(k["reserved"]) / 12.0)
-                ratio_line = np.clip(6.0 - 1.5 * np.sin(np.linspace(0, 5.5, 12)), 2.0, 8.0)
-                fig_c = go.Figure()
-                fig_c.add_bar(x=months, y=base_vals, name="Usable", marker_color="#22c55e")
-                fig_c.add_bar(x=months, y=res_vals, name="Reserved", marker_color="#fbbf24")
-                fig_c.add_scatter(x=months, y=ratio_line, name="Ratio", yaxis="y2", mode="lines", line=dict(color="#1d4ed8", width=2.2))
-                fig_c.update_layout(barmode="group", height=175, margin=dict(l=6, r=6, t=12, b=6), paper_bgcolor="#ffffff", plot_bgcolor="#ffffff", legend=dict(orientation="h", y=1.18, x=0, font=dict(size=9.5)), yaxis2=dict(overlaying="y", side="right", showgrid=False))
-                st.plotly_chart(fig_c, use_container_width=True, config={"displayModeBar": False})
+                st.markdown(
+                    '<div class="viz-card"><div class="viz-title">QC Hold &amp; Rejection Exposure</div>'
+                    '<div class="viz-note">Illustrative monthly index (no receipt-date column)</div>',
+                    unsafe_allow_html=True,
+                )
+                months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+                hold_ratio = (hold_qty + pqc_qty) / total_qty
+                est_series = np.round((0.65 + 0.35 * np.sin(np.linspace(-1.0, 4.0, 12))) * (hold_ratio * 100.0 + 1.0), 2)
+                fig_d = go.Figure()
+                fig_d.add_scatter(
+                    x=months,
+                    y=est_series,
+                    mode="lines+markers",
+                    fill="tozeroy",
+                    line=dict(color="#c084fc", width=2.2),
+                    fillcolor="rgba(192, 132, 252, 0.22)",
+                )
+                fig_d.update_layout(height=180, margin=dict(l=6, r=6, t=6, b=6), paper_bgcolor="#ffffff", plot_bgcolor="#ffffff")
+                st.plotly_chart(fig_d, use_container_width=True, config={"displayModeBar": False})
                 st.markdown("</div>", unsafe_allow_html=True)
 
         with right_col:
-            st.markdown('<div class="viz-card"><div class="viz-title">Top 10 Items Based on Stock</div>', unsafe_allow_html=True)
-            metric_col = "usable_stock" if st.session_state["top_metric"] == "Value" else "total_qty"
+            st.markdown(
+                '<div class="viz-card"><div class="viz-title">Top 10 Grades by Stock</div>'
+                '<div class="viz-note">Toggle between usable quantity and total quantity</div>',
+                unsafe_allow_html=True,
+            )
+            metric_col = "usable_stock" if st.session_state["top_metric"] == "Usable Stock" else "total_qty"
             top_df = (
-                inv.groupby("grade", as_index=False)[metric_col]
+                inv_df.groupby("grade", as_index=False)[metric_col]
                 .sum()
                 .sort_values(metric_col, ascending=True)
                 .tail(10)
             )
             fig_top = px.bar(top_df, x=metric_col, y="grade", orientation="h", color_discrete_sequence=["#22c55e"])
-            fig_top.update_layout(height=348, margin=dict(l=6, r=10, t=8, b=6), paper_bgcolor="#ffffff", plot_bgcolor="#ffffff", yaxis_title="", xaxis_title=st.session_state["top_metric"])
+            fig_top.update_layout(
+                height=352,
+                margin=dict(l=6, r=10, t=8, b=6),
+                paper_bgcolor="#ffffff",
+                plot_bgcolor="#ffffff",
+                yaxis_title="",
+                xaxis_title=st.session_state["top_metric"],
+            )
             st.plotly_chart(fig_top, use_container_width=True, config={"displayModeBar": False})
             t1, t2 = st.columns(2)
-            if t1.button("Value", key="btn_top_val", type="primary" if st.session_state["top_metric"] == "Value" else "secondary", use_container_width=True):
-                st.session_state["top_metric"] = "Value"
+            if t1.button(
+                "Usable Stock",
+                key="btn_top_usable",
+                type="primary" if st.session_state["top_metric"] == "Usable Stock" else "secondary",
+                width="stretch",
+            ):
+                st.session_state["top_metric"] = "Usable Stock"
                 st.rerun()
-            if t2.button("Quantity", key="btn_top_qty", type="primary" if st.session_state["top_metric"] == "Quantity" else "secondary", use_container_width=True):
-                st.session_state["top_metric"] = "Quantity"
+            if t2.button(
+                "Total Qty",
+                key="btn_top_total",
+                type="primary" if st.session_state["top_metric"] == "Total Qty" else "secondary",
+                width="stretch",
+            ):
+                st.session_state["top_metric"] = "Total Qty"
                 st.rerun()
             st.markdown("</div>", unsafe_allow_html=True)
     else:
-        st.info("Upload an inventory file in the **Inventory** tab to populate the visual tiles and charts. You can still ask questions below.")
+        st.info("Upload an inventory file in the **Inventory** tab to populate KPIs and charts. You can still ask questions below.")
 
     st.markdown(
         """
         <div class="ask-panel">
           <div class="ask-panel-hdr">
             <h3>💬 Ask Q&amp;A Assistant</h3>
-            <span>Query uploaded MTCs, specs, inspection records, inventory &amp; BOM</span>
+            <span>Query uploaded MTCs, specs, inspection records, inventory &amp; BOM with excerpts</span>
           </div>
         </div>
         """,
@@ -683,33 +1139,48 @@ with tab_dash:
         ("BOM Shortages", "What BOM shortages or blocked quantities need immediate action?"),
     ]
     for col_w, (lbl, full_q) in zip([c_q1, c_q2, c_q3, c_q4], quick_prompts):
-        if col_w.button(lbl, key=f"inv_qp_{lbl}", use_container_width=True):
+        if col_w.button(lbl, key=f"inv_qp_{lbl}", width="stretch"):
             run_chat_with_progress(full_q, top_k, temperature, scope=scope)
             st.rerun()
 
-    chat_box = st.container(height=160, border=True)
+    chat_box = st.container(height=210, border=True)
     with chat_box:
         if not st.session_state["chat"]:
             st.caption("Ask any question about your uploaded documents, inventory, or BOM.")
         for m in st.session_state["chat"]:
             with st.chat_message(m["role"]):
                 st.markdown(m["content"])
+                if m.get("hits"):
+                    with st.expander("View retrieved excerpts"):
+                        for h in m["hits"]:
+                            score_val = float(h.get("score", 0.0) or 0.0)
+                            st.markdown(f"**{h.get('label', 'Document')}** (score: {score_val:.3f})")
+                            st.caption(str(h.get("text", ""))[:400])
 
     with st.form("inv_ask_form", clear_on_submit=True):
         f_in, f_ask, f_clr, f_dl = st.columns([5.2, 1.0, 0.9, 1.1], gap="small")
         user_q = f_in.text_input("Ask a question", placeholder="Ask anything about MTCs, specs, inventory, or BOM...", label_visibility="collapsed")
-        ask_go = f_ask.form_submit_button("Ask", type="primary", use_container_width=True)
-        clr_go = f_clr.form_submit_button("Clear", use_container_width=True)
-        exp_go = f_dl.form_submit_button("Export Q&A", use_container_width=True)
+        ask_go = f_ask.form_submit_button("Ask", type="primary", width="stretch")
+        clr_go = f_clr.form_submit_button("Clear", width="stretch")
+        exp_go = f_dl.form_submit_button("Export Q&A", width="stretch")
 
     if clr_go:
         st.session_state["chat"] = []
+        st.session_state["show_qa_export"] = False
+        save_workspace_to_disk()
         st.rerun()
     if ask_go and user_q.strip():
         run_chat_with_progress(user_q.strip(), top_k, temperature, scope=scope)
         st.rerun()
     if exp_go and st.session_state["chat"]:
-        st.download_button("⬇ Download Q&A (.md)", chat_to_markdown(st.session_state["chat"]), "matriai_qa_transcript.md", use_container_width=True)
+        st.session_state["show_qa_export"] = True
+    if st.session_state.get("show_qa_export") and st.session_state["chat"]:
+        st.download_button(
+            "⬇ Download Q&A (.md)",
+            chat_to_markdown(st.session_state["chat"]),
+            "matriai_qa_transcript.md",
+            width="stretch",
+        )
 
 ICONS = {"pending": "⚪", "running": "🔵", "done": "✅", "failed": "❌", "skipped": "⏭"}
 STAGES = [("planning", "1 · Planning"), ("generation", "2 · Generation"), ("refinement", "3 · Refinement")]
@@ -717,7 +1188,7 @@ STAGES = [("planning", "1 · Planning"), ("generation", "2 · Generation"), ("re
 
 def tracker_html(status: dict) -> str:
     cells = "".join(
-        f'<div style="flex:1"><div class="stage {status[s]}">{ICONS[status[s]]} {lbl}</div></div>'
+        f'<div style="flex:1;min-width:160px"><div class="stage {status[s]}">{ICONS[status[s]]} {lbl}</div></div>'
         for s, lbl in STAGES
     )
     return f'<div style="display:flex;gap:10px;flex-wrap:wrap">{cells}</div>'

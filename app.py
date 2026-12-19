@@ -119,22 +119,13 @@ html, body, [class*="css"] {
 .accent-kpi.cyan .accent-kpi-val { color: #0284c7; }
 .accent-kpi-sub { font-size: 0.73rem; color: var(--muted); margin-top: 4px; }
 
-.gauge-wrap {
+[class*="st-key-gauge_"] {
   background: var(--card-bg);
   border: 1.5px solid var(--card-border);
   border-radius: 12px;
-  padding: 8px 10px 6px;
+  padding: 6px 8px;
   box-shadow: 0 2px 6px rgba(16, 185, 129, 0.08);
 }
-.gauge-val {
-  text-align: center;
-  font-size: 1.35rem;
-  font-weight: 800;
-  color: #1e293b;
-  margin-top: -26px;
-  line-height: 1.1;
-}
-
 .viz-card {
   background: var(--card-bg);
   border: 1.5px solid var(--card-border);
@@ -437,14 +428,15 @@ def accent_kpi(col, icon: str, label: str, value: str, change: str, variant: str
 def gauge_kpi(col, title: str, value: float, max_val: float, color: str, suffix: str = ""):
     safe_max = max(float(max_val), 1.0)
     clamped = max(0.0, min(float(value), safe_max))
-    formatted_val = f"{clamped:.1f}{suffix}" if suffix == "%" else f"{clamped:.2f}{suffix}"
+    fmt = ".1f" if suffix == "%" else ".2f"
 
     fig = go.Figure(
         go.Indicator(
-            mode="gauge",
+            mode="gauge+number",   # number is drawn inside the gauge arc
             value=clamped,
+            number={"valueformat": fmt, "suffix": suffix, "font": {"size": 26, "color": "#1e293b"}},
             title={"text": f"<b>{title}</b>", "font": {"size": 12, "color": "#475569"}},
-            domain={"x": [0.04, 0.96], "y": [0.15, 0.92]},
+            domain={"x": [0.04, 0.96], "y": [0.0, 0.85]},
             gauge={
                 "shape": "angular",
                 "axis": {"range": [0, safe_max], "visible": False},
@@ -452,6 +444,19 @@ def gauge_kpi(col, title: str, value: float, max_val: float, color: str, suffix:
                 "bgcolor": "#e5e7eb",
                 "borderwidth": 0,
             },
+        )
+    )
+    fig.update_layout(
+        height=170,
+        autosize=True,
+        margin=dict(l=6, r=6, t=10, b=6),
+        paper_bgcolor="#ffffff",
+        plot_bgcolor="#ffffff",
+    )
+    key = "gauge_" + "".join(ch if ch.isalnum() else "_" for ch in title.lower())
+    with col:
+        with st.container(key=key):   # the key lets the CSS above style this card
+            st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
         )
     )
     fig.update_layout(

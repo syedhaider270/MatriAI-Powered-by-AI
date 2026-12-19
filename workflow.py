@@ -24,6 +24,8 @@ DEFAULT_GOAL = (
 
 INV_LABELS = {
     "grade": "Grade",
+    "heat_no": "Heat / Batch #",
+    "location": "Storage Location",
     "thickness": "Thickness (mm)",
     "dimensions": "Dimensions",
     "total_qty": "Total Qty",
@@ -43,7 +45,10 @@ INV_SYNONYMS = {
     "grade": ["grade", "material", "mat_grade", "spec", "alloy", "item"],
     "thickness": ["thickness", "thick", "thk", "mm", "gauge"],
     "dimensions": ["dimensions", "dim", "size", "width_length", "l_w"],
-    "heat_no": ["heat", "heat_no", "heat_number", "batch", "lot", "cast"],
+    "heat_no": [
+        "heat", "heat_no", "heat no", "heat #", "heat_number",
+        "heat number", "mill_heat", "batch", "batch_no", "lot", "lot_no", "cast",
+    ],
     "location": ["location", "loc", "bay", "store", "warehouse", "bin"],
     "total_qty": ["total_qty", "qty", "quantity", "stock", "on_hand", "total"],
     "reserved": ["reserved", "res", "allocated", "committed"],

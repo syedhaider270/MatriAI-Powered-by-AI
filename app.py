@@ -639,15 +639,18 @@ with tab_inv:
             raw = wf.combine_tables(to_files(ups), int(header_row))
             cols_no_src = [c for c in raw.columns if c != "source_file"]
             auto = wf.auto_map_columns(cols_no_src, wf.INV_SYNONYMS, wf.INV_FUZZY_ORDER)
+            mapping = dict(auto)
             with st.expander("Column mapping", expanded=len(auto) < 6):
                 opts = ["(none)"] + cols_no_src
-                mapping, cols = {}, st.columns(3)
+                cols = st.columns(3)
                 for i, (fld, label) in enumerate(wf.INV_LABELS.items()):
                     pre = auto.get(fld)
                     sel = cols[i % 3].selectbox(
                         label, opts, index=opts.index(pre) if pre in opts else 0, key=f"inv_map_{fld}"
                     )
-                    if sel != "(none)":
+                    if sel == "(none)":
+                        mapping.pop(fld, None)
+                    else:
                         mapping[fld] = sel
             inv, warns = wf.normalize_inventory(raw, mapping)
             st.session_state["inventory"] = ensure_inventory_schema(inv)

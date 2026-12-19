@@ -57,8 +57,8 @@ html, body, [class*="css"] {
 }
 
 .block-container {
-  padding-top: 0.7rem !important;
-  padding-bottom: 3.6rem !important;
+  padding-top: 3rem !important;
+  padding-bottom: 1.2rem !important;
   padding-left: clamp(0.65rem, 1.4vw, 1.35rem) !important;
   padding-right: clamp(0.65rem, 1.4vw, 1.35rem) !important;
   max-width: 100% !important;
@@ -210,24 +210,31 @@ html, body, [class*="css"] {
 .stage.failed { border-top-color: #ef4444; }
 .stage.skipped { border-top-color: #94a3b8; opacity: 0.75; }
 
-.inv-badge {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  z-index: 999;              /* below Streamlit's header, so Deploy and the menu stay clickable */
+.inv-badge-wrap {
   display: flex;
+  justify-content: center;   /* top center */
+  margin: 0 0 8px;
+}
+.inv-badge {
+  display: inline-flex;
   align-items: center;
-  justify-content: center;   /* centers the text */
   gap: 8px;
-  padding: 6px 18px;
+  padding: 6px 16px;
   background: linear-gradient(90deg, #1d4ed8 0%, #0ea5e9 50%, #22c55e 100%);
   color: #ffffff;
   font-size: 0.76rem;
   font-weight: 700;
-  text-align: center;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  box-shadow: 0 4px 14px rgba(29, 78, 216, 0.28);
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
 }
-.inv-badge:hover { filter: brightness(1.05); }
+.inv-badge:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(29, 78, 216, 0.38);
+}
 .inv-badge-dot {
   width: 8px;
   height: 8px;
@@ -243,9 +250,7 @@ html, body, [class*="css"] {
 
 @media (max-width: 768px) {
   .accent-kpi { min-height: 110px; }
-  .inv-badge { font-size: 0.68rem; padding: 5px 10px; }
-}
-}
+  .inv-badge { font-size: 0.66rem; padding: 4px 12px; }
 }
 </style>
 """
@@ -562,6 +567,14 @@ inv_lbl = "Inventory ✓" if st.session_state["inventory"] is not None else "Inv
 bom_lbl = "BOM ✓" if st.session_state["bom"] is not None else "BOM —"
 idx_obj = st.session_state["index"]
 doc_lbl = f"Docs ({getattr(idx_obj, 'n_files', 0)}) ✓" if idx_obj is not None else "Docs —"
+
+# Top-center badge (formerly the footer)
+st.markdown(
+    '<div class="inv-badge-wrap"><div class="inv-badge">'
+    '<span class="inv-badge-dot"></span>Streamlit-Powered by AI-Groq-LLM'
+    '</div></div>',
+    unsafe_allow_html=True,
+)
 
 st.markdown(
     f"""
@@ -1279,8 +1292,3 @@ with tab_wf:
         track.markdown(tracker_html(ctx.stage_status), unsafe_allow_html=True)
         st.markdown("---")
         st.markdown(ctx.final_report)
-
-st.markdown(
-    '<div class="inv-badge"><span class="inv-badge-dot"></span>Streamlit-Powered by AI-Groq-LLM</div>',
-    unsafe_allow_html=True,
-)

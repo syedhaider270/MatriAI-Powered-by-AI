@@ -1,7 +1,8 @@
 """
 workflow.py - Safe, deployable backend & compatibility layer for MatriAI.
-Provides table normalization, BOM shortage analysis, TF-IDF RAG index,
-Groq-compatible LLM client, and 3-stage workflow runner.
+Provides table normalization, BOM shortage analysis, hybrid (FAISS semantic +
+TF-IDF keyword) RAG index, OCR-aware text extraction, Groq-compatible LLM
+client, and 3-stage workflow runner.
 """
 from __future__ import annotations
 
@@ -91,14 +92,21 @@ def fmt_num(val: Any) -> str:
         return str(val)
 
 
+# --------------------------------------------------------------------- OCR
 def ocr_available() -> tuple[bool, str]:
+    """True only if both the pytesseract package AND the tesseract binary work."""
     try:
-        import pytesseract  # noqa: F401
-        return True, "pytesseract installed"
+        import pytesseract
     except Exception:
         return False, "pytesseract not installed"
+    try:
+        ver = pytesseract.get_tesseract_version()
+        return True, f"Tesseract {ver}"
+    except Exception:
+        return False, "Tesseract engine not found (install tesseract-ocr)"
 
 
+# -------------------------------------------------------------- embeddings
 def get_embedder(name: str):
     """Load a fastembed ONNX model. Returns None if unavailable (TF-IDF fallback)."""
     try:
@@ -124,6 +132,7 @@ def default_embed_fn(embedder=None):
     return _embed
 
 
+# ------------------------------------------------------------ table helpers
 def _read_single_table(name: str, data: bytes, header_row: int) -> pd.DataFrame:
     low = name.lower()
     if low.endswith(".csv"):
@@ -254,12 +263,44 @@ def inventory_kpis(inv: pd.DataFrame) -> dict[str, float]:
     }
 
 
+# ------------------------------------------------------- text extraction/OCR
 def _chunk_text(text: str, chunk_size: int, overlap: int) -> list[str]:
     clean = re.sub(r"\s+", " ", text).strip()
     if not clean:
         return []
     step = max(100, chunk_size - max(0, overlap))
     return [clean[i : i + chunk_size] for i in range(0, len(clean), step)]
+
+
+_MIN_PDF_TEXT_CHARS = 40  # below this, a PDF page is treated as scanned
+
+
+def _ocr_image(img, lang: str) -> str:
+    import pytesseract
+    from PIL import ImageOps
+
+    img = ImageOps.exif_transpose(img)          # respect phone-photo rotation
+    img = img.convert("L")                       # grayscale
+    img = ImageOps.autocontrast(img)             # improve faint scans
+    # Upscale small images; Tesseract works best around 300 DPI
+    if max(img.size) < 1600:
+        scale = 1600 / max(img.size)
+        img = img.resize((int(img.width * scale), int(img.height * scale)))
+    return pytesseract.image_to_string(img, lang=lang, config="--psm 6")
+
+
+def _ocr_pdf_page(data: bytes, page_no: int, lang: str, dpi: int = 200) -> str:
+    """Rasterize one PDF page with PyMuPDF (no poppler needed) and OCR it."""
+    import fitz  # PyMuPDF
+    from PIL import Image
+
+    doc = fitz.open(stream=data, filetype="pdf")
+    try:
+        pix = doc[page_no].get_pixmap(dpi=dpi)
+        img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+    finally:
+        doc.close()
+    return _ocr_image(img, lang)
 
 
 def extract_chunks(
@@ -270,34 +311,82 @@ def extract_chunks(
     ocr: bool = False,
     ocr_lang: str = "eng",
     progress: Callable[[str], None] | None = None,
+    max_ocr_pages: int = 60,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     chunks: list[dict[str, Any]] = []
     warns: list[str] = []
+    ocr_pages_used = 0
+
     for name, data in files:
         if progress:
             progress(f"Reading {name}...")
         low = name.lower()
         text = ""
+
         if low.endswith(".pdf"):
             try:
                 from pypdf import PdfReader
+
                 reader = PdfReader(io.BytesIO(data))
-                text = "\n".join((p.extract_text() or "") for p in reader.pages)
+                page_texts: list[str] = []
+                scanned_pages = 0
+                for pno, page in enumerate(reader.pages):
+                    t = (page.extract_text() or "").strip()
+                    if len(t) < _MIN_PDF_TEXT_CHARS:
+                        # little/no embedded text -> likely a scanned page
+                        if ocr:
+                            if ocr_pages_used >= max_ocr_pages:
+                                warns.append(
+                                    f"OCR page limit ({max_ocr_pages}) reached; "
+                                    f"remaining scanned pages in {name} were skipped."
+                                )
+                                break
+                            if progress:
+                                progress(f"OCR {name} - page {pno + 1}/{len(reader.pages)}...")
+                            try:
+                                t = _ocr_pdf_page(data, pno, ocr_lang).strip()
+                                ocr_pages_used += 1
+                                scanned_pages += 1
+                            except Exception as exc:
+                                warns.append(f"OCR failed on {name} page {pno + 1}: {exc}")
+                        else:
+                            scanned_pages += 1
+                    page_texts.append(t)
+                text = "\n".join(page_texts)
+                if not ocr and scanned_pages:
+                    warns.append(
+                        f"{name}: {scanned_pages} page(s) have no selectable text "
+                        f"(likely scanned). Enable OCR in the sidebar and rebuild."
+                    )
+                if not text.strip():
+                    warns.append(f"No text could be extracted from {name}.")
             except Exception as exc:
                 warns.append(f"PDF read warning for {name}: {exc}")
+
         elif low.endswith((".csv", ".xlsx", ".xlsm", ".xls")):
             try:
                 df = _read_single_table(name, data, header_row)
                 text = df.to_string(index=False)
             except Exception as exc:
                 warns.append(f"Table read warning for {name}: {exc}")
-        else:
+
+        else:  # images
             if ocr:
                 try:
                     from PIL import Image
-                    import pytesseract
+
+                    if progress:
+                        progress(f"OCR {name}...")
                     img = Image.open(io.BytesIO(data))
-                    text = pytesseract.image_to_string(img, lang=ocr_lang)
+                    # multi-page TIFF support
+                    n_frames = getattr(img, "n_frames", 1)
+                    parts = []
+                    for fno in range(min(n_frames, 20)):
+                        img.seek(fno)
+                        parts.append(_ocr_image(img.copy(), ocr_lang))
+                    text = "\n".join(parts)
+                    if not text.strip():
+                        warns.append(f"OCR found no text in {name}.")
                 except Exception as exc:
                     warns.append(f"OCR unavailable for {name}: {exc}")
             else:
@@ -308,6 +397,7 @@ def extract_chunks(
     return chunks, warns
 
 
+# --------------------------------------------------------------- RAG index
 @dataclass
 class SimpleIndex:
     chunks: list[dict[str, Any]]
@@ -406,6 +496,7 @@ def build_index(chunks: list[dict[str, Any]], embed_fn=None, progress=None) -> S
     return index
 
 
+# --------------------------------------------------------------- LLM client
 @dataclass
 class LLMClient:
     model: str
@@ -479,6 +570,7 @@ def answer_any_question(
     )
 
 
+# ----------------------------------------------------------------- workflow
 @dataclass
 class WorkflowInputs:
     inventory: pd.DataFrame | None = None
@@ -582,7 +674,6 @@ def build_structured_draft(goal: str, inputs: "WorkflowInputs") -> str:
     for i, a in enumerate(actions, 1):
         L.append(f"{i}. {a}")
     return "\n".join(L)
-
 
 
 def run_workflow(

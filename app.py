@@ -987,7 +987,7 @@ with tab_rag:
         st.warning(w)
     if st.session_state["index"] is not None:
         idx = st.session_state["index"]
-                st.info(
+st.info(
             f"Index ready: **{len(idx.chunks)}** chunks across **{idx.n_files}** file(s). "
             f"Search mode: **{idx.mode}**. Note: index is in-memory per session; rebuild after container restarts."
         )

@@ -623,7 +623,7 @@ with st.sidebar:
     ocr_ok, ocr_msg = wf.ocr_available()
     use_ocr = st.checkbox("OCR for scanned PDFs / images", value=ocr_ok, disabled=not ocr_ok)
     ocr_lang = st.text_input("OCR language code", value="eng", disabled=not ocr_ok)
-    st.caption("🔎 OCR: " + ("ready" if ocr_ok else f"unavailable - {ocr_msg}"))
+    st.caption("🔎 OCR: " + (f"ready - {ocr_msg}" if ocr_ok else f"unavailable - {ocr_msg}"))
     c1, c2 = st.columns(2)
     if c1.button("🗑 Clear index", width="stretch"):
         st.session_state["index"], st.session_state["chat"] = None, []
@@ -985,7 +985,7 @@ with tab_rag:
         st.info("Upload documents first, then rebuild.")
     for w in st.session_state["doc_warn"]:
         st.warning(w)
-      if st.session_state["index"] is not None:
+    if st.session_state["index"] is not None:
         idx = st.session_state["index"]
         st.info(
             f"Index ready: **{len(idx.chunks)}** chunks across **{idx.n_files}** file(s). "
@@ -993,6 +993,7 @@ with tab_rag:
         )
         if idx.embeddings is None:
             st.warning("Semantic model unavailable, using keyword (TF-IDF) search only.")
+
 with tab_dash:
     inv, bom, idx = st.session_state["inventory"], st.session_state["bom"], st.session_state["index"]
 

@@ -212,28 +212,22 @@ html, body, [class*="css"] {
 
 .inv-badge {
   position: fixed;
-  top: 10px;
-  right: 190px;              /* leaves room for Streamlit's Deploy / menu buttons */
-  z-index: 1000000;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 999;              /* below Streamlit's header, so Deploy and the menu stay clickable */
   display: flex;
   align-items: center;
+  justify-content: center;   /* centers the text */
   gap: 8px;
-  padding: 6px 14px;
+  padding: 6px 18px;
   background: linear-gradient(90deg, #1d4ed8 0%, #0ea5e9 50%, #22c55e 100%);
   color: #ffffff;
   font-size: 0.76rem;
   font-weight: 700;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.45);
-  box-shadow: 0 4px 14px rgba(29, 78, 216, 0.28);
-  transition: transform 0.2s ease, box-shadow 0.2s ease;
+  text-align: center;
 }
-.inv-badge:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 6px 18px rgba(29, 78, 216, 0.38);
-}
+.inv-badge:hover { filter: brightness(1.05); }
 .inv-badge-dot {
   width: 8px;
   height: 8px;
@@ -249,7 +243,8 @@ html, body, [class*="css"] {
 
 @media (max-width: 768px) {
   .accent-kpi { min-height: 110px; }
-  .inv-badge { top: 8px; right: 72px; font-size: 0.66rem; padding: 4px 10px; }
+  .inv-badge { font-size: 0.68rem; padding: 5px 10px; }
+}
 }
 }
 </style>

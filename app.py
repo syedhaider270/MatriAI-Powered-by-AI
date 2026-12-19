@@ -253,22 +253,6 @@ html, body, [class*="css"] {
   100% { box-shadow: 0 0 0 0 rgba(187, 247, 208, 0); }
 }
 
-
-.care-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  background: #fef3c7;
-  color: #92400e;
-  border: 1.5px solid #f59e0b;
-  border-radius: 999px;
-  padding: 3px 10px;
-  font-size: 0.74rem;
-  font-weight: 800;
-  text-transform: uppercase;
-  margin-bottom: 6px;
-}
-
 @media (max-width: 768px) {
   .accent-kpi { min-height: 110px; }
   .inv-badge { font-size: 0.66rem; padding: 4px 12px; }
@@ -378,7 +362,6 @@ def status_style(v):
         "Unusable": ("#fee2e2", "#991b1b"),
         "Partial": ("#fef3c7", "#92400e"),
         "Shortage": ("#fee2e2", "#991b1b"),
-        "Handle with Care": ("#fef3c7", "#92400e"),
         "Standard": ("#f1f5f9", "#475569"),
     }
     pair = colors.get(v)
@@ -422,10 +405,6 @@ def ensure_inventory_schema(df: pd.DataFrame) -> pd.DataFrame:
         return "Available"
 
     out["stock_status"] = out.apply(_status, axis=1)
-    out["handle_with_care"] = out.apply(
-        lambda r: "Handle with Care" if wf.requires_handle_with_care(r) else "Standard",
-        axis=1,
-    )
     return out.reset_index(drop=True)
 
 
@@ -907,13 +886,12 @@ with tab_inv:
                         ]
                     )
                     st.session_state["inventory"] = ensure_inventory_schema(pd.concat([base_df, new_row], ignore_index=True))
-                    is_care = wf.requires_handle_with_care(new_row.iloc[0])
                     log_audit_event(
                         "Lot Added",
                         dept_lens,
-                        f"Added {n_grade.strip()} (Qty: {n_qty:g}, Loc: {n_loc.strip() or 'Main Store'}, Reserved: {n_res:g}, Pending QC: {n_pqc:g}, Hold: {n_hold:g}){' [HANDLE WITH CARE]' if is_care else ''}.",
+                        f"Added {n_grade.strip()} (Qty: {n_qty:g}, Loc: {n_loc.strip() or 'Main Store'}, Reserved: {n_res:g}, Pending QC: {n_pqc:g}, Hold: {n_hold:g}.",
                         f"{n_grade.strip()} / {n_heat.strip() or 'No Heat'}",
-                        "Warning" if is_care else "Info",
+                        "Info",
                     )
                     save_workspace_to_disk()
                     st.rerun()
@@ -922,15 +900,14 @@ with tab_inv:
         st.info("Upload an inventory file or add a material lot above to begin.")
     else:
         inv = ensure_inventory_schema(inv)
-        f1, f2, f3, f4, f5, f6 = st.columns(6)
+        f1, f2, f3, f4, f5 = st.columns(5)
         q_search = f1.text_input("Search grade / heat / dims", placeholder="Type to filter...")
         grades = sorted([g for g in inv["grade"].dropna().astype(str).unique() if g])
         locs = sorted([l for l in inv["location"].dropna().astype(str).unique() if l])
         sel_grades = f2.multiselect("Grade", grades)
         sel_locs = f3.multiselect("Storage Location", locs)
         sel_status = f4.multiselect("Status", ["Available", "Partly blocked", "Unusable"])
-        sel_care = f5.multiselect("Handling", ["Handle with Care", "Standard"])
-        min_usable = f6.number_input("Min usable stock", min_value=0.0, value=0.0, step=10.0)
+        min_usable = f5.number_input("Min usable stock", min_value=0.0, value=0.0, step=10.0)
 
         mask = pd.Series(True, index=inv.index)
         if q_search.strip():
@@ -951,18 +928,10 @@ with tab_inv:
             mask &= inv["location"].isin(sel_locs)
         if sel_status:
             mask &= inv["stock_status"].isin(sel_status)
-        if sel_care:
-            mask &= inv["handle_with_care"].isin(sel_care)
         mask &= inv["usable_stock"] >= float(min_usable)
 
         filtered = inv[mask].copy()
         st.caption(f"Showing **{len(filtered)}** of **{len(inv)}** records.")
-        care_count = int((filtered["handle_with_care"] == "Handle with Care").sum())
-        if care_count:
-            st.markdown(
-                f'<div class="care-badge">⚠️ Handle with Care · {care_count} lot(s) in view</div>',
-                unsafe_allow_html=True,
-            )
 
         edit_mode = st.toggle("Enable inline editing & disposition updates", value=False)
         if edit_mode:
@@ -998,10 +967,9 @@ with tab_inv:
                     "location": "Location",
                     "usable_stock": "Usable Stock",
                     "stock_status": "Status",
-                    "handle_with_care": "Handling Signage",
                 }
             )
-            style_cols = [c for c in ("Status", "Handling Signage") if c in show.columns]
+            style_cols = [c for c in ("Status",) if c in show.columns]
             st.dataframe(
                 show.style.map(status_style, subset=style_cols) if style_cols else show,
                 use_container_width=True,
@@ -1111,7 +1079,6 @@ with tab_bom:
                         notes.extend(warns)
                         loaded_any = True
                 except wf.DataError:
-                    # Final fallback if headers are non-standard across multi-sheet workbooks
                     if "grade" in mp_try and mp_try["grade"] in tbl.columns:
                         qty_col = mp_try.get("required_qty")
                         fallback = pd.DataFrame({
@@ -1388,7 +1355,7 @@ with tab_dash:
                 st.markdown("</div>", unsafe_allow_html=True)
             with right_col:
                 st.markdown('<div class="viz-card"><div class="viz-title">Stores Action Queue</div><div class="viz-note">Lots missing Heat/Batch # or awaiting QC receipt</div>', unsafe_allow_html=True)
-                attn_df = inv_df[(inv_df["heat_no"].str.strip() == "") | (inv_df["pending_qc"] > 0)][["grade", "heat_no", "location", "total_qty", "pending_qc", "handle_with_care"]].head(15)
+                attn_df = inv_df[(inv_df["heat_no"].str.strip() == "") | (inv_df["pending_qc"] > 0)][["grade", "heat_no", "location", "total_qty", "pending_qc"]].head(15)
                 if attn_df.empty:
                     st.success("All inventory lots have Heat/Batch numbers and no pending QC receipts.")
                 else:

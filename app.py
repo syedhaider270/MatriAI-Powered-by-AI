@@ -249,7 +249,8 @@ html, body, [class*="css"] {
 
 @media (max-width: 768px) {
   .accent-kpi { min-height: 110px; }
-  .inv-footer { font-size: 0.68rem; padding: 5px 10px; }
+  .inv-badge { top: 8px; right: 72px; font-size: 0.66rem; padding: 4px 10px; }
+}
 }
 </style>
 """

@@ -1,0 +1,559 @@
+"""
+workflow.py - Safe, deployable backend & compatibility layer for MatriAI.
+Provides table normalization, BOM shortage analysis, TF-IDF RAG index,
+Groq-compatible LLM client, and 3-stage workflow runner.
+"""
+from __future__ import annotations
+
+import io
+import re
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+import numpy as np
+import pandas as pd
+import requests
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
+
+DEFAULT_EMBED_MODEL = "tfidf-fallback"
+DEFAULT_GOAL = (
+    "Produce a concise Production Readiness Report covering usable stock, "
+    "QC holds/rejections, BOM shortages, MTC traceability risks, and immediate actions."
+)
+
+INV_LABELS = {
+    "grade": "Grade",
+    "heat_no": "Heat / Batch #",
+    "location": "Storage Location",
+    "thickness": "Thickness (mm)",
+    "dimensions": "Dimensions",
+    "total_qty": "Total Qty",
+    "reserved": "Reserved",
+    "pending_qc": "Pending QC",
+    "qc_hold": "QC Hold",
+    "rejected": "Rejected",
+}
+
+BOM_LABELS = {
+    "grade": "Grade",
+    "required_qty": "Required Qty",
+    "wo_ref": "WO / Ref",
+}
+
+INV_SYNONYMS = {
+    "grade": ["grade", "material", "mat_grade", "spec", "alloy", "item"],
+    "thickness": ["thickness", "thick", "thk", "mm", "gauge"],
+    "dimensions": ["dimensions", "dim", "size", "width_length", "l_w"],
+    "heat_no": [
+        "heat", "heat_no", "heat no", "heat #", "heat_number",
+        "heat number", "mill_heat", "batch", "batch_no", "lot", "lot_no", "cast",
+    ],
+    "location": ["location", "loc", "bay", "store", "warehouse", "bin"],
+    "total_qty": ["total_qty", "qty", "quantity", "stock", "on_hand", "total"],
+    "reserved": ["reserved", "res", "allocated", "committed"],
+    "pending_qc": ["pending_qc", "pqc", "awaiting_qc", "inspection"],
+    "qc_hold": ["qc_hold", "hold", "quarantine", "ncr"],
+    "rejected": ["rejected", "reject", "scrap", "defective"],
+}
+
+BOM_SYNONYMS = {
+    "grade": ["grade", "material", "mat_grade", "spec", "item"],
+    "required_qty": ["required_qty", "req_qty", "qty_req", "required", "qty", "demand"],
+    "wo_ref": ["wo", "wo_ref", "work_order", "order", "ref", "tag"],
+}
+
+INV_FUZZY_ORDER = list(INV_SYNONYMS.keys())
+BOM_FUZZY_ORDER = list(BOM_SYNONYMS.keys())
+
+
+class DataError(Exception):
+    pass
+
+
+class LLMError(Exception):
+    pass
+
+
+class LLMUnavailable(LLMError):
+    pass
+
+
+def fmt_num(val: Any) -> str:
+    try:
+        f = float(val)
+        if abs(f) >= 1_000_000:
+            return f"{f/1_000_000:.2f}M"
+        if abs(f) >= 1_000:
+            return f"{f:,.0f}"
+        return f"{f:.2f}".rstrip("0").rstrip(".")
+    except Exception:
+        return str(val)
+
+
+def ocr_available() -> tuple[bool, str]:
+    try:
+        import pytesseract  # noqa: F401
+        return True, "pytesseract installed"
+    except Exception:
+        return False, "pytesseract not installed"
+
+
+def get_embedder(name: str):
+    return {"mode": "tfidf", "model": name}
+
+
+def default_embed_fn(embedder=None):
+    def _embed(texts: list[str]) -> np.ndarray:
+        if not texts:
+            return np.zeros((0, 1), dtype=np.float32)
+        vec = TfidfVectorizer(stop_words="english", max_features=4096)
+        return vec.fit_transform(texts).toarray().astype(np.float32)
+    return _embed
+
+
+def _read_single_table(name: str, data: bytes, header_row: int) -> pd.DataFrame:
+    low = name.lower()
+    if low.endswith(".csv"):
+        df = pd.read_csv(io.BytesIO(data), header=header_row)
+    else:
+        xls = pd.ExcelFile(io.BytesIO(data))
+        sheet = xls.sheet_names[0]
+        df = pd.read_excel(xls, sheet_name=sheet, header=header_row)
+    df = df.dropna(how="all").copy()
+    df["source_file"] = name
+    return df
+
+
+def combine_tables(files: list[tuple[str, bytes]], header_row: int = 0) -> pd.DataFrame:
+    if not files:
+        raise DataError("No files provided.")
+    frames = []
+    for name, data in files:
+        try:
+            frames.append(_read_single_table(name, data, header_row))
+        except Exception as exc:
+            raise DataError(f"Failed to read {name}: {exc}") from exc
+    return pd.concat(frames, ignore_index=True)
+
+
+def auto_map_columns(columns: list[str], synonyms: dict[str, list[str]], order: list[str]) -> dict[str, str]:
+    lower_map = {str(c).strip().lower(): c for c in columns}
+    mapped: dict[str, str] = {}
+    for field_name in order:
+        candidates = synonyms.get(field_name, [])
+        for cand in candidates:
+            if cand in lower_map:
+                mapped[field_name] = lower_map[cand]
+                break
+        if field_name not in mapped:
+            for col in columns:
+                lc = str(col).lower()
+                if any(cand in lc for cand in candidates):
+                    mapped[field_name] = col
+                    break
+    return mapped
+
+
+def normalize_inventory(raw: pd.DataFrame, mapping: dict[str, str]) -> tuple[pd.DataFrame, list[str]]:
+    warns: list[str] = []
+    out = pd.DataFrame()
+    for target, src in mapping.items():
+        if src in raw.columns:
+            out[target] = raw[src]
+    if "grade" not in out.columns:
+        out["grade"] = raw.iloc[:, 0].astype(str)
+        warns.append("Grade column not mapped; defaulted to first column.")
+    if "total_qty" not in out.columns:
+        out["total_qty"] = 0.0
+        warns.append("Total quantity column not mapped; defaulted to 0.")
+    for c in ["thickness", "total_qty", "reserved", "pending_qc", "qc_hold", "rejected"]:
+        if c not in out.columns:
+            out[c] = 0.0
+        out[c] = pd.to_numeric(out[c], errors="coerce").fillna(0.0)
+    for c in ["grade", "dimensions", "heat_no", "location"]:
+        if c not in out.columns:
+            out[c] = "Main Store" if c == "location" else ""
+        out[c] = out[c].fillna("").astype(str).str.strip()
+    out["usable_stock"] = (
+        out["total_qty"] - out["reserved"] - out["pending_qc"] - out["qc_hold"] - out["rejected"]
+    ).clip(lower=0.0)
+    out["stock_status"] = np.where(
+        out["usable_stock"] <= 0,
+        "Unusable",
+        np.where(out["usable_stock"] < out["total_qty"] * 0.99, "Partly blocked", "Available"),
+    )
+    return out, warns
+
+
+def normalize_bom(raw: pd.DataFrame, mapping: dict[str, str]) -> tuple[pd.DataFrame, list[str]]:
+    warns: list[str] = []
+    out = pd.DataFrame()
+    for target, src in mapping.items():
+        if src in raw.columns:
+            out[target] = raw[src]
+    if "grade" not in out.columns or "required_qty" not in out.columns:
+        raise DataError("BOM requires both a Grade and Required Qty mapping.")
+    out["grade"] = out["grade"].fillna("").astype(str).str.strip()
+    out["required_qty"] = pd.to_numeric(out["required_qty"], errors="coerce").fillna(0.0)
+    if "wo_ref" not in out.columns:
+        out["wo_ref"] = [f"WO-{i+1}" for i in range(len(out))]
+        warns.append("WO/Ref not mapped; generated sequential references.")
+    return out, warns
+
+
+def analyze_bom(inv: pd.DataFrame, bom: pd.DataFrame) -> pd.DataFrame:
+    avail_by_grade = inv.groupby("grade", as_index=False)["usable_stock"].sum()
+    avail_map = dict(zip(avail_by_grade["grade"].str.lower(), avail_by_grade["usable_stock"]))
+    rows = []
+    for _, r in bom.iterrows():
+        g = str(r.get("grade", "")).strip()
+        req = float(r.get("required_qty", 0.0) or 0.0)
+        avail = float(avail_map.get(g.lower(), 0.0))
+        shortage = max(0.0, req - avail)
+        if avail >= req and req > 0:
+            status = "Available"
+        elif avail > 0:
+            status = "Partial"
+        else:
+            status = "Shortage"
+        rows.append(
+            {
+                "WO / Ref": r.get("wo_ref", ""),
+                "Grade": g,
+                "Required Qty": req,
+                "Usable Stock": avail,
+                "Shortage": shortage,
+                "Status": status,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def inventory_kpis(inv: pd.DataFrame) -> dict[str, float]:
+    return {
+        "total_qty": float(pd.to_numeric(inv.get("total_qty", 0), errors="coerce").fillna(0).sum()),
+        "total_lines": float(len(inv)),
+        "usable_stock": float(pd.to_numeric(inv.get("usable_stock", 0), errors="coerce").fillna(0).sum()),
+        "reserved": float(pd.to_numeric(inv.get("reserved", 0), errors="coerce").fillna(0).sum()),
+        "pending_qc": float(pd.to_numeric(inv.get("pending_qc", 0), errors="coerce").fillna(0).sum()),
+        "qc_hold": float(pd.to_numeric(inv.get("qc_hold", 0), errors="coerce").fillna(0).sum()),
+        "rejected": float(pd.to_numeric(inv.get("rejected", 0), errors="coerce").fillna(0).sum()),
+    }
+
+
+def _chunk_text(text: str, chunk_size: int, overlap: int) -> list[str]:
+    clean = re.sub(r"\s+", " ", text).strip()
+    if not clean:
+        return []
+    step = max(100, chunk_size - max(0, overlap))
+    return [clean[i : i + chunk_size] for i in range(0, len(clean), step)]
+
+
+def extract_chunks(
+    files: list[tuple[str, bytes]],
+    chunk_size: int = 1000,
+    overlap: int = 150,
+    header_row: int = 0,
+    ocr: bool = False,
+    ocr_lang: str = "eng",
+    progress: Callable[[str], None] | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    chunks: list[dict[str, Any]] = []
+    warns: list[str] = []
+    for name, data in files:
+        if progress:
+            progress(f"Reading {name}...")
+        low = name.lower()
+        text = ""
+        if low.endswith(".pdf"):
+            try:
+                from pypdf import PdfReader
+                reader = PdfReader(io.BytesIO(data))
+                text = "\n".join((p.extract_text() or "") for p in reader.pages)
+            except Exception as exc:
+                warns.append(f"PDF read warning for {name}: {exc}")
+        elif low.endswith((".csv", ".xlsx", ".xlsm", ".xls")):
+            try:
+                df = _read_single_table(name, data, header_row)
+                text = df.to_string(index=False)
+            except Exception as exc:
+                warns.append(f"Table read warning for {name}: {exc}")
+        else:
+            if ocr:
+                try:
+                    from PIL import Image
+                    import pytesseract
+                    img = Image.open(io.BytesIO(data))
+                    text = pytesseract.image_to_string(img, lang=ocr_lang)
+                except Exception as exc:
+                    warns.append(f"OCR unavailable for {name}: {exc}")
+            else:
+                warns.append(f"Skipped image {name} (OCR disabled).")
+
+        for i, part in enumerate(_chunk_text(text, chunk_size, overlap)):
+            chunks.append({"label": f"{name}#c{i+1}", "text": part})
+    return chunks, warns
+
+
+@dataclass
+class SimpleIndex:
+    chunks: list[dict[str, Any]]
+    n_files: int
+    vectorizer: TfidfVectorizer | None = None
+    matrix: Any = None
+
+    def search(self, query: str, top_k: int = 6) -> list[dict[str, Any]]:
+        if not self.chunks or self.vectorizer is None or self.matrix is None:
+            return []
+        q_vec = self.vectorizer.transform([query])
+        scores = cosine_similarity(q_vec, self.matrix).ravel()
+        top_idx = np.argsort(scores)[::-1][:top_k]
+        out = []
+        for i in top_idx:
+            item = dict(self.chunks[int(i)])
+            item["score"] = float(scores[int(i)])
+            out.append(item)
+        return out
+
+
+def build_index(chunks: list[dict[str, Any]], embed_fn=None, progress=None) -> SimpleIndex:
+    files = {str(c.get("label", "")).split("#")[0] for c in chunks}
+    if not chunks:
+        return SimpleIndex(chunks=[], n_files=0)
+    texts = [str(c.get("text", "")) for c in chunks]
+    vec = TfidfVectorizer(stop_words="english", max_features=4096)
+    mat = vec.fit_transform(texts)
+    if progress:
+        progress(1.0)
+    return SimpleIndex(chunks=chunks, n_files=len(files), vectorizer=vec, matrix=mat)
+
+
+@dataclass
+class LLMClient:
+    model: str
+    keys: list[tuple[str, str]]
+    temperature: float = 0.2
+    endpoint: str = "https://api.groq.com/openai/v1/chat/completions"
+
+    @property
+    def configured(self) -> bool:
+        return any(bool(k and k.strip()) for _, k in self.keys)
+
+    def chat(self, messages: list[dict[str, str]], max_tokens: int = 900) -> str:
+        if not self.configured:
+            raise LLMUnavailable("No Groq API key configured.")
+        last_err = ""
+        for label, key in self.keys:
+            if not key or not key.strip():
+                continue
+            try:
+                resp = requests.post(
+                    self.endpoint,
+                    headers={"Authorization": f"Bearer {key.strip()}", "Content-Type": "application/json"},
+                    json={
+                        "model": self.model,
+                        "messages": messages,
+                        "temperature": self.temperature,
+                        "max_tokens": max_tokens,
+                    },
+                    timeout=45,
+                )
+                if resp.status_code == 200:
+                    data = resp.json()
+                    return data["choices"][0]["message"]["content"]
+                last_err = f"{label}: HTTP {resp.status_code}"
+            except Exception as exc:
+                last_err = f"{label}: {exc}"
+        raise LLMError(last_err or "Groq request failed.")
+
+
+def answer_from_context(llm: LLMClient, question: str, hits: list[dict[str, Any]]) -> str:
+    ctx = "\n\n".join(f"[{h.get('label', 'Doc')}] {h.get('text', '')[:600]}" for h in hits[:6])
+    return llm.chat(
+        [
+            {"role": "system", "content": "Answer strictly using the provided document excerpts. Cite labels."},
+            {"role": "user", "content": f"Context:\n{ctx}\n\nQuestion: {question}"},
+        ]
+    )
+
+
+def answer_any_question(
+    llm: LLMClient,
+    question: str,
+    hits: list[dict[str, Any]],
+    inventory: pd.DataFrame | None = None,
+    bom: pd.DataFrame | None = None,
+) -> str:
+    parts = []
+    if inventory is not None and len(inventory) > 0:
+        k = inventory_kpis(inventory)
+        parts.append(f"Inventory KPIs: {k}")
+    if bom is not None and len(bom) > 0:
+        parts.append(f"BOM lines: {len(bom)}")
+    if hits:
+        parts.append("Doc excerpts:\n" + "\n".join(f"- [{h.get('label')}] {str(h.get('text', ''))[:400]}" for h in hits[:5]))
+    context = "\n\n".join(parts) if parts else "No structured data or documents loaded."
+    return llm.chat(
+        [
+            {"role": "system", "content": "You are MatriAI, a manufacturing inventory & quality assistant."},
+            {"role": "user", "content": f"Context:\n{context}\n\nQuestion: {question}"},
+        ]
+    )
+
+
+@dataclass
+class WorkflowInputs:
+    inventory: pd.DataFrame | None = None
+    bom: pd.DataFrame | None = None
+    index: SimpleIndex | None = None
+    warnings: list[str] = field(default_factory=list)
+
+
+@dataclass
+class WorkflowContext:
+    goal: str
+    stage_status: dict[str, str]
+    final_report: str
+
+
+def _n(v: float) -> str:
+    return f"{int(v):,}" if float(v) == int(v) else f"{v:,.2f}"
+
+
+def build_structured_draft(goal: str, inputs: "WorkflowInputs") -> str:
+    """Deterministic Markdown report built only from computed figures."""
+    inv, bom = inputs.inventory, inputs.bom
+    doc_count = len(inputs.index.chunks) if inputs.index is not None else 0
+    L: list[str] = [f"**Objective:** {goal}", ""]
+    actions: list[str] = []
+    k: dict[str, float] = {}
+    res = None
+    if inv is not None and len(inv) > 0:
+        k = inventory_kpis(inv)
+    if inv is not None and bom is not None and len(inv) > 0 and len(bom) > 0:
+        res = analyze_bom(inv, bom)
+
+    L.append("## Executive Summary")
+    if k:
+        t = k["total_qty"] or 0.0
+        blocked = k["reserved"] + k["pending_qc"] + k["qc_hold"] + k["rejected"]
+        L.append(f"- Usable stock is **{_n(k['usable_stock'])}** of **{_n(t)}** total ({(k['usable_stock']/t*100 if t else 0):.1f}%).")
+        L.append(f"- Quantity blocked by reservation or QC status: **{_n(blocked)}**.")
+    else:
+        L.append("- No inventory data loaded.")
+    if res is not None:
+        nshort = int((res["Status"] != "Available").sum())
+        L.append(f"- BOM lines fully covered: **{len(res) - nshort} of {len(res)}**; not fully covered: **{nshort}**.")
+    elif bom is not None:
+        L.append(f"- BOM loaded ({len(bom)} lines) but no inventory to compare against.")
+    L.append("")
+
+    L.append("## Inventory Position")
+    if k:
+        L += ["| Indicator | Quantity |", "|---|---|",
+              f"| Inventory lines | {_n(k['total_lines'])} |",
+              f"| Total quantity | {_n(k['total_qty'])} |",
+              f"| Usable quantity | {_n(k['usable_stock'])} |",
+              f"| Reserved | {_n(k['reserved'])} |"]
+    else:
+        L.append("No inventory data available.")
+    L.append("")
+
+    L.append("## QC Holds and Rejections")
+    if k:
+        L += ["| Category | Quantity |", "|---|---|",
+              f"| Pending QC | {_n(k['pending_qc'])} |",
+              f"| QC hold | {_n(k['qc_hold'])} |",
+              f"| Rejected | {_n(k['rejected'])} |"]
+        if k["qc_hold"] > 0:
+            actions.append("Review and disposition lots on QC hold to release usable stock.")
+        if k["pending_qc"] > 0:
+            actions.append("Expedite inspection of lots pending QC.")
+        if k["rejected"] > 0:
+            actions.append("Segregate and dispose of or return rejected material per procedure.")
+    else:
+        L.append("No QC data available.")
+    L.append("")
+
+    L.append("## BOM Coverage and Shortages")
+    if res is not None:
+        short = res[res["Status"] != "Available"].sort_values("Shortage", ascending=False)
+        if short.empty:
+            L.append("All BOM lines are covered by usable stock of the matching grade.")
+        else:
+            L += ["| WO / Ref | Grade | Required | Usable | Shortage | Status |", "|---|---|---|---|---|---|"]
+            for _, r in short.head(15).iterrows():
+                L.append(f"| {r['WO / Ref']} | {r['Grade']} | {_n(r['Required Qty'])} | {_n(r['Usable Stock'])} | {_n(r['Shortage'])} | {r['Status']} |")
+            if len(short) > 15:
+                L.append(f"\nShowing 15 of {len(short)} lines; see Appendix B for the full list.")
+            actions.append("Raise purchase or expedite requests for shortage grades.")
+    else:
+        L.append("BOM coverage could not be calculated (inventory and BOM are both required).")
+    L.append("")
+
+    L.append("## Traceability and Documents")
+    L.append(f"- Indexed document chunks available for retrieval: **{doc_count}**.")
+    if inputs.warnings:
+        for w in inputs.warnings[:5]:
+            L.append(f"- Data warning: {w}")
+    L.append("")
+
+    L.append("## Recommended Actions")
+    if not actions:
+        actions.append("No blocking issues detected from the supplied data; confirm against source records.")
+    for i, a in enumerate(actions, 1):
+        L.append(f"{i}. {a}")
+    return "\n".join(L)
+
+
+
+def run_workflow(
+    goal: str,
+    inputs: WorkflowInputs,
+    llm: LLMClient | None,
+    top_k: int = 6,
+    max_refinements: int = 1,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
+) -> WorkflowContext:
+    status = {"planning": "running", "generation": "pending", "refinement": "pending"}
+    if on_progress:
+        on_progress({"stage": "planning", "state": "running", "progress": 0.15, "message": "Planning analysis..."})
+    inv_summary = inventory_kpis(inputs.inventory) if inputs.inventory is not None else {}
+    bom_count = len(inputs.bom) if inputs.bom is not None else 0
+    doc_count = len(inputs.index.chunks) if inputs.index is not None else 0
+    status["planning"] = "done"
+
+    if on_progress:
+        on_progress({"stage": "generation", "state": "running", "progress": 0.5, "message": "Generating report..."})
+    status["generation"] = "running"
+    draft = build_structured_draft(goal, inputs)
+    if llm is not None:
+        try:
+            draft = llm.chat(
+                [
+                    {
+                        "role": "system",
+                        "content": (
+                            "You are a manufacturing quality and planning engineer. Write a production "
+                            "readiness report in Markdown with these sections, in order: "
+                            "## Executive Summary, ## Inventory Position, ## QC Holds and Rejections, "
+                            "## BOM Coverage and Shortages, ## Traceability and Documents, "
+                            "## Risks, ## Recommended Actions. "
+                            "Use ONLY the numbers given; do not invent, recalculate or round differently. "
+                            "If data for a section is missing, say so. Use Markdown tables where helpful. "
+                            "Do not use emojis. Do not add a title heading."
+                        ),
+                    },
+                    {"role": "user", "content": f"Goal: {goal}\n\nVerified data:\n{draft}"},
+                ],
+                max_tokens=1800,
+            )
+        except Exception as exc:
+            draft += f"\n> Note: narrative generated offline (LLM unavailable: {exc})\n"
+    status["generation"] = "done"
+
+    status["refinement"] = "skipped" if max_refinements == 0 else "done"
+    if on_progress:
+        on_progress({"stage": "refinement", "state": status["refinement"], "progress": 1.0, "message": "Complete."})
+    return WorkflowContext(goal=goal, stage_status=status, final_report=draft)

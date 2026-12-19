@@ -210,18 +210,41 @@ html, body, [class*="css"] {
 .stage.failed { border-top-color: #ef4444; }
 .stage.skipped { border-top-color: #94a3b8; opacity: 0.75; }
 
-.inv-footer {
+.inv-badge {
   position: fixed;
-  left: 0;
-  right: 0;
-  bottom: 0;
+  top: 10px;
+  right: 190px;              /* leaves room for Streamlit's Deploy / menu buttons */
+  z-index: 1000000;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
   background: linear-gradient(90deg, #1d4ed8 0%, #0ea5e9 50%, #22c55e 100%);
   color: #ffffff;
-  padding: 6px 18px;
   font-size: 0.76rem;
   font-weight: 700;
-  text-align: center;
-  z-index: 999;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  box-shadow: 0 4px 14px rgba(29, 78, 216, 0.28);
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+.inv-badge:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(29, 78, 216, 0.38);
+}
+.inv-badge-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #bbf7d0;
+  animation: inv-pulse 2s infinite;
+}
+@keyframes inv-pulse {
+  0%   { box-shadow: 0 0 0 0 rgba(187, 247, 208, 0.75); }
+  70%  { box-shadow: 0 0 0 7px rgba(187, 247, 208, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(187, 247, 208, 0); }
 }
 
 @media (max-width: 768px) {

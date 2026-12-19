@@ -263,12 +263,39 @@ html, body, [class*="css"] {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding: 8px 10px;
+  padding: 6px 10px;
   margin-bottom: 12px;
-  background: #f8fafc;
-  border: 2px solid #0f766e;
+  background: rgba(255, 255, 255, 0.78);
+  border: 1.5px solid #cbd5e1;
   border-radius: 999px;
-  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.08);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05);
+}
+.stTabs [data-baseweb="tab-border"],
+.stTabs [data-baseweb="tab-highlight"] {
+  display: none !important;
+}
+.stTabs [data-baseweb="tab"] {
+  background: #f1f5f9 !important;
+  color: #0f172a !important;
+  border: 1.5px solid #cbd5e1 !important;
+  border-radius: 999px !important;
+  padding: 4px 14px !important;
+  margin: 0 !important;
+  font-size: 0.78rem !important;
+  font-weight: 700 !important;
+  line-height: 1.3 !important;
+  white-space: nowrap !important;
+  transition: all 0.15s ease !important;
+}
+.stTabs [data-baseweb="tab"]:hover {
+  background: #e2e8f0 !important;
+  border-color: #64748b !important;
+}
+.stTabs [data-baseweb="tab"][aria-selected="true"],
+.stTabs [aria-selected="true"] {
+  background: #16a34a !important;
+  color: #ffffff !important;
+  border-color: #15803d !important;
 }
 .stTabs [data-baseweb="tab-border"],
 .stTabs [data-baseweb="tab-highlight"] {

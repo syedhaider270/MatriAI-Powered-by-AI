@@ -260,7 +260,7 @@ GROQ_MODELS = [
 DEPARTMENTS = ["Stores", "Quality Control (QC)", "Production", "Planning"]
 
 
-@st.cache_resource(show_spinner="Loading embedding model (first time only)...")
+@st.cache_resource(show_spinner="Loading embedding model (first time only, ~90 MB)...")
 def load_embedder(name: str):
     return wf.get_embedder(name)
 

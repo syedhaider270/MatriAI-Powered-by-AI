@@ -314,31 +314,96 @@ class SimpleIndex:
     n_files: int
     vectorizer: TfidfVectorizer | None = None
     matrix: Any = None
+    embed_fn: Any = None
+    embeddings: Any = None
+    faiss_index: Any = None
+
+    @property
+    def mode(self) -> str:
+        if self.embeddings is not None and self.faiss_index is not None:
+            return "Semantic (FAISS) + keyword"
+        if self.embeddings is not None:
+            return "Semantic (NumPy) + keyword"
+        return "Keyword (TF-IDF)"
 
     def search(self, query: str, top_k: int = 6) -> list[dict[str, Any]]:
-        if not self.chunks or self.vectorizer is None or self.matrix is None:
+        if not self.chunks:
             return []
-        q_vec = self.vectorizer.transform([query])
-        scores = cosine_similarity(q_vec, self.matrix).ravel()
-        top_idx = np.argsort(scores)[::-1][:top_k]
+        kw = None
+        if self.vectorizer is not None and self.matrix is not None:
+            kw = cosine_similarity(self.vectorizer.transform([query]), self.matrix).ravel()
+
+        ranked: list[tuple[int, float]] = []
+        if self.embed_fn is not None and self.embeddings is not None:
+            q = self.embed_fn([query]).astype(np.float32)
+            n = len(self.chunks)
+            k = min(n, max(top_k * 4, 20))
+            if self.faiss_index is not None:
+                dist, ids = self.faiss_index.search(q, k)
+                cand = [(int(i), float(s)) for i, s in zip(ids[0], dist[0]) if i >= 0]
+            else:
+                sims = self.embeddings @ q[0]
+                top = np.argsort(sims)[::-1][:k]
+                cand = [(int(i), float(sims[i])) for i in top]
+
+            scores: dict[int, float] = {}
+            for i, sem in cand:
+                kwv = float(kw[i]) if kw is not None else 0.0
+                scores[i] = 0.7 * sem + 0.3 * kwv
+            # make sure strong exact-keyword hits (heat no., grade) are not missed
+            if kw is not None:
+                for i in np.argsort(kw)[::-1][:top_k]:
+                    i = int(i)
+                    if kw[i] > 0 and i not in scores:
+                        sem = float(self.embeddings[i] @ q[0])
+                        scores[i] = 0.7 * sem + 0.3 * float(kw[i])
+            ranked = sorted(scores.items(), key=lambda x: -x[1])[:top_k]
+        elif kw is not None:
+            ranked = [(int(i), float(kw[i])) for i in np.argsort(kw)[::-1][:top_k]]
+
         out = []
-        for i in top_idx:
-            item = dict(self.chunks[int(i)])
-            item["score"] = float(scores[int(i)])
+        for i, sc in ranked:
+            item = dict(self.chunks[i])
+            item["score"] = float(sc)
             out.append(item)
         return out
 
 
 def build_index(chunks: list[dict[str, Any]], embed_fn=None, progress=None) -> SimpleIndex:
-    files = {str(c.get("label", "")).split("#")[0] for c in chunks}
     if not chunks:
         return SimpleIndex(chunks=[], n_files=0)
+    files = {str(c.get("label", "")).split("#")[0] for c in chunks}
     texts = [str(c.get("text", "")) for c in chunks]
+
+    # keyword side (always built; also the fallback)
     vec = TfidfVectorizer(stop_words="english", max_features=4096)
     mat = vec.fit_transform(texts)
+    index = SimpleIndex(chunks=chunks, n_files=len(files), vectorizer=vec, matrix=mat)
+
+    # semantic side (optional)
+    if embed_fn is not None:
+        try:
+            parts, batch = [], 64
+            for s in range(0, len(texts), batch):
+                parts.append(embed_fn(texts[s : s + batch]))
+                if progress:
+                    progress(min(1.0, (s + batch) / len(texts)))
+            emb = np.vstack(parts).astype(np.float32)
+            index.embed_fn = embed_fn
+            index.embeddings = emb
+            try:
+                import faiss
+                fi = faiss.IndexFlatIP(emb.shape[1])  # inner product on unit vectors = cosine
+                fi.add(emb)
+                index.faiss_index = fi
+            except Exception:
+                index.faiss_index = None  # NumPy search is used instead
+        except Exception:
+            index.embed_fn, index.embeddings, index.faiss_index = None, None, None
+
     if progress:
         progress(1.0)
-    return SimpleIndex(chunks=chunks, n_files=len(files), vectorizer=vec, matrix=mat)
+    return index
 
 
 @dataclass

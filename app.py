@@ -126,6 +126,7 @@ html, body, [class*="css"] {
   padding: 6px 8px;
   box-shadow: 0 2px 6px rgba(16, 185, 129, 0.08);
 }
+
 .viz-card {
   background: var(--card-bg);
   border: 1.5px solid var(--card-border);
@@ -455,22 +456,8 @@ def gauge_kpi(col, title: str, value: float, max_val: float, color: str, suffix:
     )
     key = "gauge_" + "".join(ch if ch.isalnum() else "_" for ch in title.lower())
     with col:
-        with st.container(key=key):   # the key lets the CSS above style this card
+        with st.container(key=key):   # the key lets the CSS style this card
             st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
-        )
-    )
-    fig.update_layout(
-        height=155,
-        autosize=True,
-        margin=dict(l=6, r=6, t=28, b=0),
-        paper_bgcolor="#ffffff",
-        plot_bgcolor="#ffffff",
-    )
-    with col:
-        st.markdown('<div class="gauge-wrap">', unsafe_allow_html=True)
-        st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
-        st.markdown(f'<div class="gauge-val">{formatted_val}</div>', unsafe_allow_html=True)
-        st.markdown("</div>", unsafe_allow_html=True)
 
 
 def build_llm(temperature: float):

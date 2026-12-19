@@ -82,7 +82,6 @@ _CHAR_MAP = {
     "\u2013": "-", "\u2014": "-", "\u2018": "'", "\u2019": "'", "\u201c": '"',
     "\u201d": '"', "\u2022": "-", "\u00a0": " ", "\u2026": "...", "\u00d7": "x",
     "\u2713": "OK", "\u2714": "OK", "\u26a0": "!", "\u2248": "~", "\u00b7": "-",
-    "\u2192": "->",
 }
 
 
@@ -449,7 +448,8 @@ def _appendix_basis() -> list:
         "Each BOM line is compared with the **total usable stock of its grade** (case-insensitive exact grade match). "
         "Stock is not allocated across BOM lines, so several lines of the same grade may each appear covered although "
         "their combined demand exceeds stock.",
-        "Document retrieval uses TF-IDF keyword matching; relevant passages may be missed or ranked imperfectly.",
+        "Document retrieval combines semantic similarity (embedding model with FAISS) and keyword matching; "
+        "relevant passages may still be missed or ranked imperfectly, and OCR errors reduce match quality.",
         "Narrative sections may be produced by a language model from the figures above and must be checked against them.",
         "Quantity units are as provided in the source files; no unit conversion is applied.",
         "This is a draft decision-support report. It does not replace inspection, certification or formal release by qualified personnel.",

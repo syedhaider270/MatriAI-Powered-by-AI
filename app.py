@@ -1285,4 +1285,7 @@ with tab_wf:
         st.markdown("---")
         st.markdown(ctx.final_report)
 
-st.markdown('<div class="inv-footer">Streamlit-Powered by AI-Groq-LLM</div>', unsafe_allow_html=True)
+st.markdown(
+    '<div class="inv-badge"><span class="inv-badge-dot"></span>Streamlit-Powered by AI-Groq-LLM</div>',
+    unsafe_allow_html=True,
+)

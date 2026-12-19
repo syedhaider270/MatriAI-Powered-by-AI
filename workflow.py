@@ -16,7 +16,7 @@ import requests
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
-DEFAULT_EMBED_MODEL = "tfidf-fallback"
+DEFAULT_EMBED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 DEFAULT_GOAL = (
     "Produce a concise Production Readiness Report covering usable stock, "
     "QC holds/rejections, BOM shortages, MTC traceability risks, and immediate actions."

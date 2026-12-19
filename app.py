@@ -987,7 +987,12 @@ with tab_rag:
         st.warning(w)
     if st.session_state["index"] is not None:
         idx = st.session_state["index"]
-        st.info(f"Index ready: **{len(idx.chunks)}** chunks across **{idx.n_files}** file(s). Note: index is in-memory per session; rebuild after container restarts.")
+                st.info(
+            f"Index ready: **{len(idx.chunks)}** chunks across **{idx.n_files}** file(s). "
+            f"Search mode: **{idx.mode}**. Note: index is in-memory per session; rebuild after container restarts."
+        )
+        if idx.embeddings is None:
+            st.warning("Semantic model unavailable, using keyword (TF-IDF) search only.")
 
 with tab_dash:
     inv, bom, idx = st.session_state["inventory"], st.session_state["bom"], st.session_state["index"]

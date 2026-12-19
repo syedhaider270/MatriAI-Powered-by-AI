@@ -100,15 +100,27 @@ def ocr_available() -> tuple[bool, str]:
 
 
 def get_embedder(name: str):
-    return {"mode": "tfidf", "model": name}
+    """Load a fastembed ONNX model. Returns None if unavailable (TF-IDF fallback)."""
+    try:
+        from fastembed import TextEmbedding
+        return TextEmbedding(model_name=name)
+    except Exception:
+        return None
 
 
 def default_embed_fn(embedder=None):
+    """Return a function that embeds texts into L2-normalised float32 vectors."""
+    if embedder is None:
+        return None
+
     def _embed(texts: list[str]) -> np.ndarray:
         if not texts:
             return np.zeros((0, 1), dtype=np.float32)
-        vec = TfidfVectorizer(stop_words="english", max_features=4096)
-        return vec.fit_transform(texts).toarray().astype(np.float32)
+        vecs = np.array(list(embedder.embed(texts)), dtype=np.float32)
+        norms = np.linalg.norm(vecs, axis=1, keepdims=True)
+        norms[norms == 0] = 1.0
+        return vecs / norms
+
     return _embed
 
 
